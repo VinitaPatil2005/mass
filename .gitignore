@@ -1,0 +1,45 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Env / Secrets
+.env
+.env.local
+
+# DB
+*.db
+*.sqlite
+pgdata/
+
+# Vector DB / Models
+faiss_index/
+chroma_db/
+ollama_models/
+*.bin
+*.gguf
+
+# Generated (keep dir)
+generated_projects/*
+!generated_projects/.gitkeep
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
