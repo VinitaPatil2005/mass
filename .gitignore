@@ -15,6 +15,9 @@ htmlcov/
 node_modules/
 dist/
 dist-ssr/
+.vite/
+.vite-temp/
+
 *.local
 
 # Env / Secrets
