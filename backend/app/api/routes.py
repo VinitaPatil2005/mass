@@ -1,4 +1,6 @@
 import json
+import uuid
+from typing import Any, Dict, Optional
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -6,46 +8,78 @@ from app.graph.orchestrator import mass_orchestrator
 
 router = APIRouter()
 
+
 class ExecutionRequest(BaseModel):
     user_prompt: str
+    thread_id: Optional[str] = None
+
+
+class ReviewRequest(BaseModel):
+    thread_id: str
+    approved: bool
+    feedback: Optional[str] = None
+
+
+AGENT_PAYLOAD_KEYS = {
+    "requirement_analyst": ["requirements"],
+    "uiux_designer": ["ui_ux_spec"],
+    "database_designer": ["database_schema"],
+    "backend_developer": ["backend_code", "generated_code"],
+    "tester": ["test_suite", "execution_result"],
+    "security_auditor": ["security_report"],
+    "documentation": ["documentation", "is_complete"],
+}
+
+
+def _extract_payload(node_name: str, node_output: Dict[str, Any]) -> Dict[str, Any]:
+    keys = AGENT_PAYLOAD_KEYS.get(node_name)
+    if not keys or not isinstance(node_output, dict):
+        return node_output if isinstance(node_output, dict) else {"output": node_output}
+    return {k: node_output.get(k) for k in keys if k in node_output}
+
+
+async def _stream_graph(input_state: Optional[Dict[str, Any]], thread_id: str):
+    config = {"configurable": {"thread_id": thread_id}}
+    async for event in mass_orchestrator.astream(input_state, config=config):
+        for node_name, node_output in event.items():
+            if node_name == "__interrupt__":
+                continue
+            data = {
+                "thread_id": thread_id,
+                "agent": node_name,
+                "status": "completed",
+                "data": _extract_payload(node_name, node_output),
+            }
+            yield f"data: {json.dumps(data)}\n\n"
+
+    snapshot = mass_orchestrator.get_state(config)
+    if snapshot.next:
+        yield f"data: {json.dumps({'thread_id': thread_id, 'status': 'waiting_for_review', 'next': list(snapshot.next)})}\n\n"
+
 
 @router.post("/api/orchestrate/stream")
 async def stream_orchestration(request: ExecutionRequest):
+    thread_id = request.thread_id or str(uuid.uuid4())
     initial_state = {
+        "task_id": thread_id,
         "user_prompt": request.user_prompt,
         "debug_attempts": 0,
         "error_logs": [],
-        "is_complete": False
+        "is_complete": False,
+        "review_approved": None,
+        "human_feedback": None,
     }
+    return StreamingResponse(_stream_graph(initial_state, thread_id), media_type="text/event-stream")
 
-    async def event_generator():
-        async for event in mass_orchestrator.astream(initial_state):
-            for node_name, node_output in event.items():
-                # Extract the exact payload key for each specific agent
-                if node_name == "planner":
-                    payload = {
-                        "architecture_plan": node_output.get("architecture_plan"),
-                        "requirements": node_output.get("requirements")
-                    }
-                elif node_name == "code_generator":
-                    payload = {
-                        "generated_code": node_output.get("generated_code"),
-                        "debug_attempts": node_output.get("debug_attempts")
-                    }
-                elif node_name == "executor":
-                    payload = {
-                        "execution_result": node_output.get("execution_result"),
-                        "is_complete": node_output.get("is_complete"),
-                        "error_logs": node_output.get("error_logs", [])[-1:] # Show latest error if failed
-                    }
-                else:
-                    payload = node_output
 
-                data = {
-                    "agent": node_name,
-                    "status": "completed",
-                    "data": payload
-                }
-                yield f"data: {json.dumps(data)}\n\n"
-
-    return StreamingResponse(event_generator(), media_type="text/event-stream")
+@router.post("/api/orchestrate/review")
+async def submit_review(request: ReviewRequest):
+    config = {"configurable": {"thread_id": request.thread_id}}
+    mass_orchestrator.update_state(
+        config,
+        {
+            "review_approved": request.approved,
+            "human_feedback": request.feedback,
+        },
+    )
+    return StreamingResponse(_stream_graph(None, request.thread_id), media_type="text/event-stream")

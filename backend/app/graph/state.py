@@ -14,6 +14,7 @@ class AgentState(TypedDict):
     security_report: Optional[Dict[str, Any]]
     documentation: Optional[Dict[str, Any]]
     human_feedback: Optional[str]
+    review_approved: Optional[bool]
     generated_code: Optional[str]
     execution_result: Optional[Dict[str, Any]]
     debug_attempts: int
