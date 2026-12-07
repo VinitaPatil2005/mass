@@ -7,6 +7,7 @@ from pydantic import BaseModel
 from app.graph.orchestrator import mass_orchestrator
 from app.agents.backend_developer import backend_developer_node
 from app.agents.tester import tester_node
+from app.agents.documentation import documentation_node
 
 router = APIRouter()
 
@@ -34,6 +35,15 @@ class TesterTestRequest(BaseModel):
     user_prompt: str
     requirements: Optional[Dict[str, Any]] = None
     backend_code: Optional[Dict[str, Any]] = None
+    human_feedback: Optional[str] = None
+
+
+class DocumentationTestRequest(BaseModel):
+    user_prompt: str
+    requirements: Optional[Dict[str, Any]] = None
+    database_schema: Optional[Dict[str, Any]] = None
+    backend_code: Optional[Dict[str, Any]] = None
+    security_report: Optional[Dict[str, Any]] = None
     human_feedback: Optional[str] = None
 
 
@@ -131,3 +141,20 @@ async def test_tester_agent(request: TesterTestRequest):
         "is_complete": False,
     }
     return await tester_node(state)
+
+
+@router.post("/api/agents/documentation")
+async def test_documentation_agent(request: DocumentationTestRequest):
+    state = {
+        "task_id": "direct-test",
+        "user_prompt": request.user_prompt,
+        "requirements": request.requirements,
+        "database_schema": request.database_schema,
+        "backend_code": request.backend_code,
+        "security_report": request.security_report,
+        "human_feedback": request.human_feedback,
+        "debug_attempts": 0,
+        "error_logs": [],
+        "is_complete": False,
+    }
+    return await documentation_node(state)
