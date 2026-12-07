@@ -6,6 +6,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from app.graph.orchestrator import mass_orchestrator
 from app.agents.backend_developer import backend_developer_node
+from app.agents.tester import tester_node
 
 router = APIRouter()
 
@@ -26,6 +27,13 @@ class BackendDeveloperTestRequest(BaseModel):
     requirements: Optional[Dict[str, Any]] = None
     ui_ux_spec: Optional[Dict[str, Any]] = None
     database_schema: Optional[Dict[str, Any]] = None
+    human_feedback: Optional[str] = None
+
+
+class TesterTestRequest(BaseModel):
+    user_prompt: str
+    requirements: Optional[Dict[str, Any]] = None
+    backend_code: Optional[Dict[str, Any]] = None
     human_feedback: Optional[str] = None
 
 
@@ -108,3 +116,18 @@ async def test_backend_developer(request: BackendDeveloperTestRequest):
         "is_complete": False,
     }
     return await backend_developer_node(state)
+
+
+@router.post("/api/agents/tester")
+async def test_tester_agent(request: TesterTestRequest):
+    state = {
+        "task_id": "direct-test",
+        "user_prompt": request.user_prompt,
+        "requirements": request.requirements,
+        "backend_code": request.backend_code,
+        "human_feedback": request.human_feedback,
+        "debug_attempts": 0,
+        "error_logs": [],
+        "is_complete": False,
+    }
+    return await tester_node(state)
