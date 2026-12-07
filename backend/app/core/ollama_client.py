@@ -79,6 +79,29 @@ class OllamaClient:
                 err_msg = str(e) or repr(e)
                 raise RuntimeError(f"Ollama generation failed ({self.model}): {err_msg}")
 
+    async def generate_text(self, prompt: str, system_prompt: Optional[str] = None) -> str:
+        url = f"{self.base_url}/api/generate"
+        payload = {
+            "model": self.model,
+            "prompt": prompt,
+            "stream": False,
+            "keep_alive": -1,
+            "options": {
+                "num_ctx": 2048,
+                "num_thread": self.physical_cores,
+                "num_predict": 768,
+                "temperature": 0.1,
+                "top_p": 0.95,
+            },
+        }
+        if system_prompt:
+            payload["system"] = system_prompt
+
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            resp = await client.post(url, json=payload)
+            resp.raise_for_status()
+            return resp.json().get("response", "").strip()
+
     async def check_health(self) -> bool:
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:

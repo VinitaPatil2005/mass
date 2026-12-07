@@ -1,7 +1,9 @@
 from langgraph.graph import StateGraph, END
+from langgraph.checkpoint.memory import MemorySaver
 from app.graph.state import AgentState
 from app.agents.requirement_analyst import requirement_analyst_node
 from app.agents.uiux_designer import uiux_designer_node
+from app.agents.database_designer import database_designer_node
 from app.agents.backend_developer import backend_developer_node
 from app.agents.tester import tester_node
 from app.agents.security_auditor import security_auditor_node
@@ -26,40 +28,103 @@ def needs_ui_ux(state: AgentState) -> str:
 
     if any(keyword in combined_text for keyword in UI_KEYWORDS):
         return "uiux_designer"
-    return "backend_developer"
+    return "database_designer"
+
+
+def orchestrator_router_node(state: AgentState) -> AgentState:
+    """Central Orchestrator node invoked when a human rejects a stage."""
+    feedback = state.get("human_feedback") or ""
+    updated_prompt = state.get("user_prompt", "")
+    if feedback:
+        updated_prompt = f"{updated_prompt}\n\n[Human Review Revision]: {feedback}"
+    return {
+        **state,
+        "user_prompt": updated_prompt,
+        "review_approved": None,
+    }
+
+
+def route_or_reject(next_node: str):
+    """Returns a conditional router: proceeds to next_node if approved, else orchestrator_router."""
+    def _router(state: AgentState) -> str:
+        if state.get("review_approved") is False:
+            return "orchestrator_router"
+        return next_node
+    return _router
 
 
 def build_mass_graph():
-    """Assembles and compiles the MASS Multi-Agent LangGraph Workflow."""
+    """Assembles and compiles the MASS Multi-Agent LangGraph Workflow with HITL."""
     workflow = StateGraph(AgentState)
 
-    # Register the 6 active worker agents
+    # Register the Orchestrator router + 7 worker agents
+    workflow.add_node("orchestrator_router", orchestrator_router_node)
     workflow.add_node("requirement_analyst", requirement_analyst_node)
     workflow.add_node("uiux_designer", uiux_designer_node)
+    workflow.add_node("database_designer", database_designer_node)
     workflow.add_node("backend_developer", backend_developer_node)
     workflow.add_node("tester", tester_node)
     workflow.add_node("security_auditor", security_auditor_node)
     workflow.add_node("documentation", documentation_node)
 
-    # Entry point -> Conditional UI/UX -> Backend -> Tester -> Security -> Docs
+    # Entry point -> Conditional UI/UX -> Database -> Backend -> Tester -> Security -> Docs
     workflow.set_entry_point("requirement_analyst")
+    workflow.add_edge("orchestrator_router", "requirement_analyst")
 
     workflow.add_conditional_edges(
         "requirement_analyst",
-        needs_ui_ux,
+        lambda s: "orchestrator_router" if s.get("review_approved") is False else needs_ui_ux(s),
         {
+            "orchestrator_router": "orchestrator_router",
             "uiux_designer": "uiux_designer",
-            "backend_developer": "backend_developer",
+            "database_designer": "database_designer",
         },
     )
 
-    workflow.add_edge("uiux_designer", "backend_developer")
-    workflow.add_edge("backend_developer", "tester")
-    workflow.add_edge("tester", "security_auditor")
-    workflow.add_edge("security_auditor", "documentation")
-    workflow.add_edge("documentation", END)
+    workflow.add_conditional_edges(
+        "uiux_designer",
+        route_or_reject("database_designer"),
+        {"orchestrator_router": "orchestrator_router", "database_designer": "database_designer"},
+    )
+    workflow.add_conditional_edges(
+        "database_designer",
+        route_or_reject("backend_developer"),
+        {"orchestrator_router": "orchestrator_router", "backend_developer": "backend_developer"},
+    )
+    workflow.add_conditional_edges(
+        "backend_developer",
+        route_or_reject("tester"),
+        {"orchestrator_router": "orchestrator_router", "tester": "tester"},
+    )
+    workflow.add_conditional_edges(
+        "tester",
+        route_or_reject("security_auditor"),
+        {"orchestrator_router": "orchestrator_router", "security_auditor": "security_auditor"},
+    )
+    workflow.add_conditional_edges(
+        "security_auditor",
+        route_or_reject("documentation"),
+        {"orchestrator_router": "orchestrator_router", "documentation": "documentation"},
+    )
+    workflow.add_conditional_edges(
+        "documentation",
+        route_or_reject(END),
+        {"orchestrator_router": "orchestrator_router", END: END},
+    )
 
-    return workflow.compile()
+    checkpointer = MemorySaver()
+    return workflow.compile(
+        checkpointer=checkpointer,
+        interrupt_after=[
+            "requirement_analyst",
+            "uiux_designer",
+            "database_designer",
+            "backend_developer",
+            "tester",
+            "security_auditor",
+            "documentation",
+        ],
+    )
 
 
 mass_orchestrator = build_mass_graph()
