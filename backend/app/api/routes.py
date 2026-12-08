@@ -164,3 +164,38 @@ async def test_documentation_agent(request: DocumentationTestRequest):
         "is_complete": False,
     }
     return await documentation_node(state)
+    
+
+async def _stream_graph(input_state: Optional[Dict[str, Any]], thread_id: str):
+    config = {"configurable": {"thread_id": thread_id}}
+
+    async for mode, chunk in mass_orchestrator.astream(
+        input_state,
+        config=config,
+        stream_mode=["updates", "custom"],
+    ):
+        if mode == "custom" and isinstance(chunk, dict):
+            progress_event = {
+                "thread_id": thread_id,
+                "agent": chunk.get("agent", "system"),
+                "status": "progress",
+                "step": chunk.get("step", "Processing..."),
+                "detail": chunk.get("detail", ""),
+            }
+            yield f"data: {json.dumps(progress_event)}\n\n"
+
+        elif mode == "updates" and isinstance(chunk, dict):
+            for node_name, node_output in chunk.items():
+                if node_name == "__interrupt__":
+                    continue
+                data = {
+                    "thread_id": thread_id,
+                    "agent": node_name,
+                    "status": "completed",
+                    "data": _extract_payload(node_name, node_output),
+                }
+                yield f"data: {json.dumps(data)}\n\n"
+
+    snapshot = mass_orchestrator.get_state(config)
+    if snapshot.next:
+        yield f"data: {json.dumps({'thread_id': thread_id, 'status': 'waiting_for_review', 'next': list(snapshot.next)})}\n\n"
