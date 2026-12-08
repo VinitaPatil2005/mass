@@ -52,11 +52,20 @@ Respond strictly in valid JSON matching this exact structure:
 def _build_prompt(state: AgentState) -> str:
     parts = [f"User Request: {state['user_prompt']}"]
     if state.get("requirements"):
-        parts.append(f"Requirements:\n{json.dumps(state['requirements'], indent=2)}")
+        req = state["requirements"]
+        parts.append(f"Features: {[f.get('name') for f in req.get('features', [])]}")
     if state.get("ui_ux_spec"):
-        parts.append(f"UI/UX Spec:\n{json.dumps(state['ui_ux_spec'], indent=2)}")
+        screens = [s.get("route") for s in state["ui_ux_spec"].get("screens", [])]
+        parts.append(f"UI Routes: {screens}")
     if state.get("database_schema"):
-        parts.append(f"Database Schema:\n{json.dumps(state['database_schema'], indent=2)}")
+        tables = [
+            {
+                "table": t.get("name"),
+                "columns": [f"{c.get('name')} ({c.get('type')})" for c in t.get("columns", [])],
+            }
+            for t in state["database_schema"].get("tables", [])
+        ]
+        parts.append(f"Database Tables:\n{json.dumps(tables, indent=2)}")
     if state.get("human_feedback"):
         parts.append(f"Human Review Feedback (address this):\n{state['human_feedback']}")
     parts.append("Generate the backend architecture and core code files in valid JSON.")

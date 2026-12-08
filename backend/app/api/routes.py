@@ -1,7 +1,7 @@
 import json
 import uuid
 from typing import Any, Dict, Optional
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from app.graph.orchestrator import mass_orchestrator
@@ -102,6 +102,12 @@ async def stream_orchestration(request: ExecutionRequest):
 @router.post("/api/orchestrate/review")
 async def submit_review(request: ReviewRequest):
     config = {"configurable": {"thread_id": request.thread_id}}
+    snapshot = mass_orchestrator.get_state(config)
+    if not snapshot.values or "user_prompt" not in snapshot.values:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Thread '{request.thread_id}' not found (server may have reloaded). Start a new run via /api/orchestrate/stream.",
+        )
     mass_orchestrator.update_state(
         config,
         {
