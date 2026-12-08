@@ -75,6 +75,7 @@ async def root():
     return {"message": "MASS API is running"}
 
 
+@app.get("/api/health")
 @app.get("/health")
 async def health_check(db: AsyncSession = Depends(get_db)):
     db_ok = False
@@ -165,12 +166,12 @@ async def test_requirement_analyst_agent(
             "task_id": task_id,
             "log_id": str(log_entry.id),
             "requirements": requirements,
-        }
+        }   
     except Exception as e:
         await db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
 
-        
+
 @app.post("/api/agents/uiux")
 async def test_uiux_agent(
     request: UIUXTestRequest,
