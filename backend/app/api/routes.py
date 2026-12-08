@@ -67,10 +67,12 @@ def _extract_payload(node_name: str, node_output: Dict[str, Any]) -> Dict[str, A
 
 async def _stream_graph(input_state: Optional[Dict[str, Any]], thread_id: str):
     config = {"configurable": {"thread_id": thread_id}}
+    yield f"data: {json.dumps({'thread_id': thread_id, 'status': 'log', 'message': 'Orchestrator started execution...'})}\n\n"
     async for event in mass_orchestrator.astream(input_state, config=config):
         for node_name, node_output in event.items():
             if node_name == "__interrupt__":
                 continue
+            yield f"data: {json.dumps({'thread_id': thread_id, 'agent': node_name, 'status': 'log', 'message': f'[{node_name}] Completed'})}\n\n"
             data = {
                 "thread_id": thread_id,
                 "agent": node_name,
@@ -81,7 +83,9 @@ async def _stream_graph(input_state: Optional[Dict[str, Any]], thread_id: str):
 
     snapshot = mass_orchestrator.get_state(config)
     if snapshot.next:
-        yield f"data: {json.dumps({'thread_id': thread_id, 'status': 'waiting_for_review', 'next': list(snapshot.next)})}\n\n"
+        next_nodes = list(snapshot.next)
+        yield f"data: {json.dumps({'thread_id': thread_id, 'status': 'log', 'message': f'Paused for human review before: {next_nodes}'})}\n\n"
+        yield f"data: {json.dumps({'thread_id': thread_id, 'status': 'waiting_for_review', 'next': next_nodes})}\n\n"
 
 
 @router.post("/api/orchestrate/stream")
