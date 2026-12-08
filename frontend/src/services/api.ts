@@ -1,8 +1,10 @@
 import axios from "axios";
 
+const API_BASE = import.meta.env.VITE_API_BASE_URL || "/api";
+
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL || "/api",
-  timeout: 8000
+  baseURL: API_BASE,
+  timeout: 8000,
 });
 
 // Mock fallback when backend not running (Step 2 not yet)
@@ -19,18 +21,120 @@ async function withMock<T>(fn: () => Promise<T>, mock: T): Promise<T> {
 
 export async function getHealth() {
   return withMock(
-    () => api.get("/health").then(r => r.data),
-    { status: "ok (mock)", database: "up (mock)", ollama: { status: "down", base_url: "http://localhost:11434", configured_model: "qwen2.5-coder:7b", models: [] } }
+    () => api.get("/health").then((r) => r.data),
+    {
+      status: "ok (mock)",
+      database: "up (mock)",
+      ollama: {
+        status: "down",
+        base_url: "http://localhost:11434",
+        configured_model: "qwen2.5-coder:3b",
+        models: [],
+      },
+    }
   );
 }
+
 export async function listProjects() {
-  return withMock(() => api.get("/projects").then(r => r.data), []);
+  return withMock(() => api.get("/projects").then((r) => r.data), []);
 }
+
 export async function createProject(payload: { user_requirement: string; name?: string }) {
-  return withMock(() => api.post("/projects", payload).then(r => r.data), { id: "mock-id", name: payload.name || "mock", status: "pending", user_requirement: payload.user_requirement });
+  return withMock(
+    () => api.post("/projects", payload).then((r) => r.data),
+    {
+      id: "mock-id",
+      name: payload.name || "mock",
+      status: "pending",
+      user_requirement: payload.user_requirement,
+    }
+  );
 }
+
 export async function getProject(id: string) {
-  return withMock(() => api.get(`/projects/${id}`).then(r => r.data), { id, name: "mock", status: "pending", user_requirement: "mock req" });
+  return withMock(
+    () => api.get(`/projects/${id}`).then((r) => r.data),
+    { id, name: "mock", status: "pending", user_requirement: "mock req" }
+  );
+}
+
+// --- MASS Multi-Agent SSE Streaming & Human-in-the-Loop Review ---
+
+export interface StreamEvent {
+  thread_id: string;
+  agent?: string;
+  status: "completed" | "waiting_for_review";
+  data?: Record<string, any>;
+  next?: string[];
+}
+
+async function consumeSSEStream(
+  response: Response,
+  onEvent: (event: StreamEvent) => void
+): Promise<void> {
+  if (!response.ok || !response.body) {
+    const errText = await response.text();
+    throw new Error(`Stream error (${response.status}): ${errText}`);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+
+    buffer += decoder.decode(value, { stream: true });
+    const chunks = buffer.split("\n\n");
+    buffer = chunks.pop() || "";
+
+    for (const chunk of chunks) {
+      const line = chunk.split("\n").find((l) => l.startsWith("data: "));
+      if (!line) continue;
+
+      const jsonStr = line.replace(/^data:\s*/, "").trim();
+      if (!jsonStr) continue;
+
+      onEvent(JSON.parse(jsonStr) as StreamEvent);
+    }
+  }
+}
+
+export async function streamOrchestration(
+  userPrompt: string,
+  threadId: string | undefined,
+  onEvent: (event: StreamEvent) => void
+): Promise<void> {
+  const response = await fetch(`${API_BASE}/orchestrate/stream`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      user_prompt: userPrompt,
+      thread_id: threadId || undefined,
+    }),
+  });
+
+  await consumeSSEStream(response, onEvent);
+}
+
+export async function submitOrchestrationReview(
+  threadId: string,
+  approved: boolean,
+  feedback: string | null,
+  onEvent: (event: StreamEvent) => void
+): Promise<void> {
+  const response = await fetch(`${API_BASE}/orchestrate/review`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      thread_id: threadId,
+      approved,
+      feedback: feedback || null,
+    }),
+  });
+
+  await consumeSSEStream(response, onEvent);
 }
 
 export default api;
