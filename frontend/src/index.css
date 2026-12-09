@@ -1,3 +1,47 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-[#0a0e17] text-slate-200 antialiased;
+  }
+}
+
+@layer components {
+  .ide-panel {
+    @apply bg-[#0f1522] border border-[#1e2638] rounded-xl overflow-hidden flex flex-col min-h-0;
+  }
+  .ide-panel-header {
+    @apply flex items-center justify-between gap-2 px-3 py-2 border-b border-[#1e2638] bg-[#111827]/60 text-[11px] font-semibold uppercase tracking-wider text-slate-400 shrink-0;
+  }
+  .ide-btn {
+    @apply text-xs px-2.5 py-1 rounded-md border border-[#2a3448] bg-[#161e30] text-slate-300 hover:bg-[#1c2740] hover:text-white transition disabled:opacity-40 disabled:cursor-not-allowed;
+  }
+  .ide-btn-primary {
+    @apply text-xs px-3 py-1.5 rounded-md bg-indigo-600 text-white font-medium hover:bg-indigo-500 transition disabled:opacity-40 disabled:cursor-not-allowed;
+  }
+  .ide-input {
+    @apply w-full bg-[#0b1120] border border-[#263145] rounded-lg px-3 py-2 text-sm text-slate-200 placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500/60;
+  }
+  .ide-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: #2b364d transparent;
+  }
+  .ide-scroll::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  .ide-scroll::-webkit-scrollbar-thumb {
+    background: #2b364d;
+    border-radius: 8px;
+  }
+  .ide-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
