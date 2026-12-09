@@ -53,6 +53,16 @@ def route_or_reject(next_node: str):
     return _router
 
 
+def route_after_tester(state: AgentState) -> str:
+    """Routes to orchestrator_router on rejection, backend_developer on test failure (max 1 retry), or security_auditor."""
+    if state.get("review_approved") is False:
+        return "orchestrator_router"
+    exec_result = state.get("execution_result") or {}
+    if exec_result.get("exit_code", 0) != 0 and state.get("debug_attempts", 0) < 1:
+        return "backend_developer"
+    return "security_auditor"
+
+
 def build_mass_graph():
     """Assembles and compiles the MASS Multi-Agent LangGraph Workflow with HITL."""
     workflow = StateGraph(AgentState)
@@ -98,8 +108,12 @@ def build_mass_graph():
     )
     workflow.add_conditional_edges(
         "tester",
-        route_or_reject("security_auditor"),
-        {"orchestrator_router": "orchestrator_router", "security_auditor": "security_auditor"},
+        route_after_tester,
+        {
+            "orchestrator_router": "orchestrator_router",
+            "backend_developer": "backend_developer",
+            "security_auditor": "security_auditor",
+        },
     )
     workflow.add_conditional_edges(
         "security_auditor",

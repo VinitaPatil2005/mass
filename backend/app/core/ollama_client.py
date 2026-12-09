@@ -87,9 +87,9 @@ class OllamaClient:
             "stream": False,
             "keep_alive": -1,
             "options": {
-                "num_ctx": 2048,
+                "num_ctx": 4096,
                 "num_thread": self.physical_cores,
-                "num_predict": 768,
+                "num_predict": 2048,
                 "temperature": 0.1,
                 "top_p": 0.95,
             },

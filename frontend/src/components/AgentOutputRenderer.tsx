@@ -371,8 +371,35 @@ export default function AgentOutputRenderer({ agent, data }: AgentOutputRenderer
   if ((agent === "backend_developer" || agent === "tester") && (data.backend_code || data.test_suite)) {
     const payload = data.backend_code || data.test_suite;
     const files = payload?.files || payload?.test_files || [];
+    const execResult = data.execution_result;
     return (
       <div className="space-y-4">
+        {execResult && (
+          <div className="rounded-xl border border-slate-800 bg-slate-950 text-slate-100 p-4 space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-mono text-slate-400">{execResult.command || "pytest -v"}</span>
+              <span
+                className={`px-2 py-0.5 rounded font-medium ${
+                  execResult.exit_code === 0
+                    ? "bg-emerald-500/20 text-emerald-300"
+                    : "bg-rose-500/20 text-rose-300"
+                }`}
+              >
+                Exit Code: {execResult.exit_code}
+              </span>
+            </div>
+            {execResult.stdout && (
+              <pre className="text-xs font-mono whitespace-pre-wrap text-emerald-200 max-h-72 overflow-y-auto">
+                {execResult.stdout}
+              </pre>
+            )}
+            {execResult.stderr && (
+              <pre className="text-xs font-mono whitespace-pre-wrap text-rose-300 max-h-48 overflow-y-auto">
+                {execResult.stderr}
+              </pre>
+            )}
+          </div>
+        )}
         {Array.isArray(files) && files.length > 0 ? (
           <CodeFilesViewer files={files} />
         ) : (

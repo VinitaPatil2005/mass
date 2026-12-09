@@ -30,6 +30,7 @@ export default function CreateProject() {
   const [name, setName] = useState("");
   const [threadId, setThreadId] = useState<string>("");
   const [events, setEvents] = useState<StreamEvent[]>([]);
+  const [logs, setLogs] = useState<string[]>([]);
   const [progressLogs, setProgressLogs] = useState<ProgressLog[]>([]);
   const [showThinking, setShowThinking] = useState(true);
   const [waitingNext, setWaitingNext] = useState<string[] | null>(null);
@@ -57,8 +58,10 @@ export default function CreateProject() {
     if (event.thread_id) {
       setThreadId(event.thread_id);
     }
-
-    if (event.status === "progress") {
+    if (event.status === "log" && (event as any).message) {
+      const ts = new Date().toLocaleTimeString();
+      setLogs((prev) => [...prev, `[${ts}] ${(event as any).message}`]);
+    } else if (event.status === "progress") {
       setShowThinking(true);
       setProgressLogs((prev) => [
         ...prev,
@@ -81,7 +84,6 @@ export default function CreateProject() {
         setStageDurations((prev) => ({ ...prev, [event.agent!]: tookSeconds }));
       }
       stageStartRef.current = performance.now();
-
       setEvents((prev) => [...prev, event]);
       setWaitingNext(null);
       setShowThinking(false);
@@ -94,6 +96,7 @@ export default function CreateProject() {
     e.preventDefault();
     setError(null);
     setEvents([]);
+    setLogs([]);
     setProgressLogs([]);
     setStageDurations({});
     setWaitingNext(null);
@@ -321,6 +324,20 @@ export default function CreateProject() {
       {/* Formatted Agent Output Cards */}
       {events.length > 0 && (
         <div className="space-y-5">
+          {logs.length > 0 && (
+            <div className="rounded-xl border border-slate-800 bg-slate-950 text-slate-200 p-4 space-y-1">
+              <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                Live Execution Log
+              </div>
+              <div className="max-h-40 overflow-y-auto font-mono text-xs space-y-1">
+                {logs.map((line, i) => (
+                  <div key={i} className="text-emerald-300">
+                    {line}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           {events.map((ev, idx) => (
             <div
               key={idx}
