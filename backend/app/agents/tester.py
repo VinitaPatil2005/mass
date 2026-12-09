@@ -1,19 +1,26 @@
-import asyncio
 import json
 import logging
 import os
 import re
-import sys
-from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
+
 from pydantic import BaseModel, Field, ValidationError
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
 
 from app.core.ollama_client import ollama_client
 from app.graph.state import AgentState
+from app.services.workspace import get_workspace
+from app.tools.filesystem import write_file
+from app.tools.terminal import run_command
 
 logger = logging.getLogger(__name__)
+
+PYTEST_TIMEOUT_SECONDS = 30
+MAX_TRACEBACK_CHARS = 4000
+
+FAILED_LINE_RE = re.compile(r"^(?:FAILED|ERROR)\s+(\S+)(?:\s+-\s+(.*))?$", re.MULTILINE)
+TRACEBACK_FILE_RE = re.compile(r"^([\w./-]+\.py):\d+: in ", re.MULTILINE)
+ERROR_LINE_RE = re.compile(r"^E\s+(.+)$", re.MULTILINE)
+SECTION_RE = re.compile(r"^_{3,} (.+?) _{3,}$", re.MULTILINE)
 
 
 class TestCaseSpec(BaseModel):
@@ -70,28 +77,22 @@ def _build_prompt(state: AgentState) -> str:
             "framework": state["backend_code"].get("framework"),
             "endpoints": state["backend_code"].get("endpoints", []),
             "files": [
-                {"filename": f.get("filename"), "purpose": f.get("purpose")}
+                {"path": f.get("path") or f.get("filename"), "purpose": f.get("purpose")}
                 for f in state["backend_code"].get("files", [])
             ],
         }
         parts.append(f"Backend Architecture:\n{json.dumps(backend_summary, indent=2)}")
     if state.get("human_feedback"):
         parts.append(f"Human Review Feedback (address this):\n{state['human_feedback']}")
+    if state.get("bug_report"):
+        parts.append(
+            "Previous test failure to cover:\n"
+            f"{json.dumps(state['bug_report'], indent=2)}"
+        )
     parts.append("Generate the API test plan and test file structure in valid JSON.")
     return "\n\n".join(parts)
 
 
-async def _fetch_mysrc_context(query: str) -> str:
-    server_params = StdioServerParameters(
-        command="npx",  # or "python", "uvx", etc.
-        args=["-y", "mysrc-mcp"],  # your mysrc MCP command/args
-    )
-    async with stdio_client(server_params) as (read, write):
-        async with ClientSession(read, write) as session:
-            await session.initialize()
-            # Replace "search_source" & arguments with your mysrc MCP tool name
-            result = await session.call_tool("search_source", {"query": query})
-            return "\n".join(getattr(c, "text", str(c)) for c in result.content)
 def _strip_fences(code: str) -> str:
     code = re.sub(r"^```(?:python)?\s*\n?", "", code.strip())
     code = re.sub(r"\n?```\s*$", "", code.strip())
@@ -105,47 +106,81 @@ async def _run_pytest_in_workspace(
     backend_files: List[Dict[str, Any]],
     test_files: List[Dict[str, Any]],
 ) -> Dict[str, Any]:
-    """Writes generated backend + test files to generated_projects/<task_id> and runs pytest -v."""
-    work_dir = Path("generated_projects") / (task_id or "default_test")
-    work_dir.mkdir(parents=True, exist_ok=True)
-
+    """Writes generated backend + test files to the task workspace and runs pytest -v."""
     for f in backend_files:
-        fname = os.path.basename(f.get("filename") or "app.py")
-        (work_dir / fname).write_text(_strip_fences(f.get("code", "")), encoding="utf-8")
+        fname = os.path.basename(f.get("path") or f.get("filename") or "app.py")
+        write_file(task_id, fname, _strip_fences(f.get("code", "")), overwrite=True)
 
     for f in test_files:
-        fname = os.path.basename(f.get("filename") or "test_api.py")
-        (work_dir / fname).write_text(_strip_fences(f.get("code", "")), encoding="utf-8")
+        fname = os.path.basename(f.get("path") or f.get("filename") or "test_api.py")
+        write_file(task_id, fname, _strip_fences(f.get("code", "")), overwrite=True)
 
-    proc = await asyncio.create_subprocess_exec(
-        sys.executable, "-m", "pytest", "-v",
-        cwd=str(work_dir),
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+    command = "python -m pytest -v"
+    result = await run_command(task_id, command, timeout=PYTEST_TIMEOUT_SECONDS)
+    return {
+        "command": command,
+        "working_dir": str(get_workspace(task_id)),
+        "exit_code": result.exit_code if result.exit_code is not None else -1,
+        "stdout": result.stdout,
+        "stderr": result.stderr,
+    }
+
+
+def _parse_failure_report(execution_result: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Turns raw pytest output into a bug report for the agent that wrote the code.
+
+    Returns None when the run passed (or produced no failure signal).
+    """
+    if not execution_result or execution_result.get("exit_code", 0) == 0:
+        return None
+
+    output = "\n".join(
+        str(part) for part in (execution_result.get("stdout"), execution_result.get("stderr")) if part
     )
-    try:
-        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=30.0)
-        return {
-            "command": f"{sys.executable} -m pytest -v",
-            "working_dir": str(work_dir),
-            "exit_code": proc.returncode,
-            "stdout": stdout_b.decode("utf-8", errors="replace"),
-            "stderr": stderr_b.decode("utf-8", errors="replace"),
-        }
-    except asyncio.TimeoutError:
-        proc.kill()
-        return {
-            "command": f"{sys.executable} -m pytest -v",
-            "working_dir": str(work_dir),
-            "exit_code": -1,
-            "stdout": "",
-            "stderr": "pytest execution timed out after 30s",
-        }
+
+    failing_tests: List[str] = []
+    failure_messages: Dict[str, str] = {}
+    for match in FAILED_LINE_RE.finditer(output):
+        node_id = match.group(1)
+        if node_id not in failing_tests:
+            failing_tests.append(node_id)
+        message = (match.group(2) or "").strip()
+        if message:
+            failure_messages[node_id] = message
+
+    files_involved = {m.group(1) for m in TRACEBACK_FILE_RE.finditer(output)}
+    for node_id in failing_tests:
+        files_involved.add(node_id.split("::")[0])
+    files_involved = sorted(f for f in files_involved if f and not f.startswith("_logs"))
+
+    assertion_lines = [m.group(1).strip() for m in ERROR_LINE_RE.finditer(output)]
+
+    sections = list(SECTION_RE.finditer(output))
+    if sections:
+        start = sections[0].start()
+        end = sections[1].start() if len(sections) > 1 else len(output)
+        traceback_text = output[start:end][:MAX_TRACEBACK_CHARS]
+    else:
+        traceback_text = output[:MAX_TRACEBACK_CHARS]
+
+    if not failing_tests and not assertion_lines:
+        return None
+
+    hints = list(dict.fromkeys(assertion_lines or failure_messages.values()))
+    fix_description = " | ".join(hints)[:1500] or "Tests failed; inspect the traceback and fix the named files."
+
+    return {
+        "failing_tests": failing_tests[:20],
+        "traceback": traceback_text,
+        "files_involved": files_involved[:20],
+        "fix_description": fix_description,
+    }
 
 
 async def tester_node(state: AgentState) -> Dict[str, Any]:
-    """Generates API test cases and pytest test files for the backend."""
+    """Generates API test cases, runs them in the workspace, and reports failures."""
     prompt = _build_prompt(state)
+    task_id = state.get("task_id") or "direct-test"
 
     try:
         raw_response = await ollama_client.generate_json(
@@ -171,7 +206,7 @@ async def tester_node(state: AgentState) -> Dict[str, Any]:
                 {"filename": "test_api.py", "purpose": "API endpoint tests", "code": ""}
             ]
         backend_files = (state.get("backend_code") or {}).get("files", [])
-        backend_filenames = [f.get("filename", "") for f in backend_files]
+        backend_filenames = [f.get("path") or f.get("filename", "") for f in backend_files]
         endpoints_str = json.dumps((state.get("backend_code") or {}).get("endpoints", []), indent=2)
         for file_entry in test_data.get("test_files", []):
             filename = file_entry.get("filename", "test_api.py")
@@ -195,8 +230,8 @@ async def tester_node(state: AgentState) -> Dict[str, Any]:
             )
 
         execution_result = await _run_pytest_in_workspace(
-            task_id=state.get("task_id", "direct-test"),
-            backend_files=(state.get("backend_code") or {}).get("files", []),
+            task_id=task_id,
+            backend_files=backend_files,
             test_files=test_data.get("test_files", []),
         )
 
@@ -204,10 +239,13 @@ async def tester_node(state: AgentState) -> Dict[str, Any]:
         if execution_result.get("exit_code", 0) != 0:
             debug_attempts += 1
 
+        bug_report = _parse_failure_report(execution_result)
+
         return {
             "test_suite": test_data,
             "execution_result": execution_result,
             "debug_attempts": debug_attempts,
+            "bug_report": bug_report,
         }
 
     except Exception as e:

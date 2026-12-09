@@ -37,7 +37,9 @@ def _build_env() -> dict:
     virtualenv that runs the backend, whether or not it was activated.
     """
     env = _scrub_env(dict(os.environ))
-    bin_dir = str(Path(sys.executable).resolve().parent)
+    # Do not resolve symlinks here: a venv's python is a symlink to the base
+    # interpreter, and resolving it would drop the venv from PATH.
+    bin_dir = os.path.dirname(os.path.abspath(sys.executable))
     path_key = next((k for k in env if k.upper() == "PATH"), "PATH")
     parts = [p for p in env.get(path_key, "").split(os.pathsep) if p]
     if bin_dir not in parts:
