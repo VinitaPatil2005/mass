@@ -143,4 +143,20 @@ export async function submitOrchestrationReview(
   await consumeSSEStream(response, onEvent);
 }
 
+// --- Workspace file API (IDE file explorer / editor) ---
+
+export async function listWorkspaceFiles(taskId: string): Promise<string[]> {
+  const r = await api.get(`/workspace/${taskId}/files`);
+  return r.data.files || [];
+}
+
+export async function readWorkspaceFile(taskId: string, path: string): Promise<string> {
+  const r = await api.get(`/workspace/${taskId}/file`, { params: { path } });
+  return r.data.content ?? "";
+}
+
+export async function saveWorkspaceFile(taskId: string, path: string, content: string): Promise<void> {
+  await api.put(`/workspace/${taskId}/file`, { path, content });
+}
+
 export default api;
