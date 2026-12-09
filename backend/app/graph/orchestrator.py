@@ -1,5 +1,6 @@
 from langgraph.graph import StateGraph, END
 from langgraph.checkpoint.memory import MemorySaver
+from app.core.config import get_settings
 from app.graph.state import AgentState
 from app.agents.requirement_analyst import requirement_analyst_node
 from app.agents.uiux_designer import uiux_designer_node
@@ -54,11 +55,14 @@ def route_or_reject(next_node: str):
 
 
 def route_after_tester(state: AgentState) -> str:
-    """Routes to orchestrator_router on rejection, backend_developer on test failure (max 1 retry), or security_auditor."""
+    """Routes to orchestrator_router on rejection, backend_developer while a failed
+    test run can still be retried, or security_auditor when done/exhausted."""
     if state.get("review_approved") is False:
         return "orchestrator_router"
     exec_result = state.get("execution_result") or {}
-    if exec_result.get("exit_code", 0) != 0 and state.get("debug_attempts", 0) < 1:
+    exit_code = exec_result.get("exit_code")
+    max_iterations = get_settings().max_debug_iterations
+    if exit_code not in (None, 0) and state.get("debug_attempts", 0) < max_iterations:
         return "backend_developer"
     return "security_auditor"
 

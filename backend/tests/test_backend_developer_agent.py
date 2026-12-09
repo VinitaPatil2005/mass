@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from app.agents.backend_developer import backend_developer_node
+from app.agents.backend_developer import _build_prompt, backend_developer_node
 from app.core.config import get_settings
 
 
@@ -87,6 +87,27 @@ async def test_path_traversal_rejected(workspace):
 
     assert not (workspace.parent / "evil.py").exists()
     assert any("failed to write" in e for e in result.get("error_logs", []))
+
+
+def test_prompt_includes_bug_report():
+    prompt = _build_prompt(
+        {
+            "task_id": "t",
+            "user_prompt": "build api",
+            "requirements": None,
+            "ui_ux_spec": None,
+            "database_schema": None,
+            "human_feedback": None,
+            "bug_report": {
+                "failing_tests": ["test_api.py::test_health"],
+                "files_involved": ["main.py"],
+                "fix_description": "assert 500 == 200",
+            },
+        }
+    )
+    assert "TEST FAILURE REPORT" in prompt
+    assert "test_api.py::test_health" in prompt
+    assert "assert 500 == 200" in prompt
 
 
 @pytest.mark.asyncio
