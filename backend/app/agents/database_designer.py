@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, ValidationError
 from app.core.ollama_client import ollama_client
 from app.graph.state import AgentState
 from app.services.tool_executor import execute_tool, tool_result_summary
-from app.services.workspace import get_workspace
+from app.services.workspace import commit_entry, commit_workspace, get_workspace
 from app.tools.schemas import ToolCall
 
 logger = logging.getLogger(__name__)
@@ -137,7 +137,7 @@ def _strip_fences(code: str) -> str:
     return code
 
 
-def _persist_schema_artifacts(
+async def _persist_schema_artifacts(
     task_id: str, schema_data: Dict[str, Any]
 ) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[str]]:
     """Writes the SQL DDL and the schema JSON into the task workspace."""
@@ -152,7 +152,7 @@ def _persist_schema_artifacts(
     artifacts.append(("database/schema.json", json.dumps(schema_data, indent=2)))
 
     for path, content in artifacts:
-        result = execute_tool(
+        result = await execute_tool(
             ToolCall(
                 agent=AGENT_NAME,
                 tool="write_file",
@@ -214,7 +214,10 @@ async def database_designer_node(
         rel_count = len(schema_data.get("relationships", []))
 
         task_id = state.get("task_id") or "default"
-        generated, tool_log, write_errors = _persist_schema_artifacts(task_id, schema_data)
+        generated, tool_log, write_errors = await _persist_schema_artifacts(task_id, schema_data)
+        commit_hash = await commit_workspace(task_id, "Generate database schema artifacts")
+        if commit_hash:
+            tool_log.append(commit_entry(commit_hash))
 
         _emit_progress(
             "Database schema & DDL ready",

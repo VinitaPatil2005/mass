@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from app.core.config import get_settings
-from app.services.workspace import get_workspace, workspace_root
+from app.services.workspace import append_tool_audit, get_workspace, workspace_root
 from app.tools.schemas import ToolResult
 
 MAX_OUTPUT_CHARS = 200_000
@@ -75,7 +75,32 @@ def _workspace_log_dir(task_id: str) -> Path:
     return d
 
 
-async def run_command(task_id: str, command: str, timeout: Optional[int] = None, cwd: str = "") -> ToolResult:
+async def run_command(
+    task_id: str,
+    command: str,
+    timeout: Optional[int] = None,
+    cwd: str = "",
+    agent: str = "system",
+) -> ToolResult:
+    """Run a confined shell command and record it in the workspace audit trail."""
+    result = await _execute_command(task_id, command, timeout=timeout, cwd=cwd)
+    append_tool_audit(
+        task_id,
+        {
+            "agent": agent,
+            "tool": "run_command",
+            "args": {"command": command[:500]},
+            "ok": result.ok,
+            "exit_code": result.exit_code,
+            "duration_ms": result.duration_ms,
+        },
+    )
+    return result
+
+
+async def _execute_command(
+    task_id: str, command: str, timeout: Optional[int] = None, cwd: str = ""
+) -> ToolResult:
     started = time.perf_counter()
     if not command.strip():
         return ToolResult(tool="run_command", ok=False, error="empty command")

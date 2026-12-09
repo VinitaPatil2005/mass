@@ -99,7 +99,9 @@ async def _run_static_analysis(task_id: str) -> tuple[str, List[Dict[str, Any]]]
     context_parts: List[str] = []
     tool_log: List[Dict[str, Any]] = []
     for command in STATIC_COMMANDS:
-        result = await run_command(task_id, command, timeout=STATIC_ANALYSIS_TIMEOUT)
+        result = await run_command(
+            task_id, command, timeout=STATIC_ANALYSIS_TIMEOUT, agent="security_auditor"
+        )
         tool_log.append(tool_result_summary(result))
         output = (result.stdout or "").strip()
         if output:

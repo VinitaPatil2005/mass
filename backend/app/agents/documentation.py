@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, ValidationError
 from app.core.ollama_client import ollama_client
 from app.graph.state import AgentState
 from app.services.tool_executor import execute_tool, tool_result_summary
-from app.services.workspace import get_workspace
+from app.services.workspace import commit_entry, commit_workspace, get_workspace
 from app.tools.schemas import ToolCall
 
 logger = logging.getLogger(__name__)
@@ -110,7 +110,7 @@ async def documentation_node(state: AgentState) -> Dict[str, Any]:
             if not path:
                 write_errors.append("[Documentation]: doc file has no filename; skipped")
                 continue
-            result = execute_tool(
+            result = await execute_tool(
                 ToolCall(
                     agent=AGENT_NAME,
                     tool="write_file",
@@ -123,6 +123,10 @@ async def documentation_node(state: AgentState) -> Dict[str, Any]:
                 generated.append({"path": path, "chars": len(content)})
             else:
                 write_errors.append(f"[Documentation]: failed to write {path}: {result.error}")
+
+        commit_hash = await commit_workspace(task_id, "Generate project documentation")
+        if commit_hash:
+            tool_log.append(commit_entry(commit_hash))
 
         update: Dict[str, Any] = {
             "documentation": doc_data,

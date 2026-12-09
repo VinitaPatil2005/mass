@@ -116,7 +116,7 @@ async def _run_pytest_in_workspace(
         write_file(task_id, fname, _strip_fences(f.get("code", "")), overwrite=True)
 
     command = "python -m pytest -v"
-    result = await run_command(task_id, command, timeout=PYTEST_TIMEOUT_SECONDS)
+    result = await run_command(task_id, command, timeout=PYTEST_TIMEOUT_SECONDS, agent="tester")
     return {
         "command": command,
         "working_dir": str(get_workspace(task_id)),

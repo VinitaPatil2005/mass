@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, ValidationError
 from app.core.ollama_client import ollama_client
 from app.graph.state import AgentState
 from app.services.tool_executor import execute_tool, tool_result_summary
-from app.services.workspace import WorkspaceError, get_workspace
+from app.services.workspace import WorkspaceError, commit_entry, commit_workspace, get_workspace
 from app.tools.schemas import ToolCall
 from app.tools.terminal import run_command
 
@@ -141,7 +141,7 @@ async def _materialize(
         code = _strip_fences(code)
         file_entry["code"] = code
 
-        result = execute_tool(
+        result = await execute_tool(
             ToolCall(
                 agent=AGENT_NAME,
                 tool="write_file",
@@ -158,7 +158,9 @@ async def _materialize(
             python_paths.append(path)
 
     if python_paths:
-        compile_result = await run_command(task_id, "python -m py_compile " + " ".join(python_paths))
+        compile_result = await run_command(
+            task_id, "python -m py_compile " + " ".join(python_paths), agent=AGENT_NAME
+        )
         tool_log.append(tool_result_summary(compile_result))
         if not compile_result.ok:
             tail = (compile_result.stdout or compile_result.stderr or "").strip()[-1500:]
@@ -196,6 +198,10 @@ async def backend_developer_node(state: AgentState) -> Dict[str, Any]:
 
         workspace = get_workspace(task_id)
         generated, tool_log, errors = await _materialize(task_id, backend_data)
+
+        commit_hash = await commit_workspace(task_id, "Generate backend project files")
+        if commit_hash:
+            tool_log.append(commit_entry(commit_hash))
 
         update: Dict[str, Any] = {
             "backend_code": backend_data,

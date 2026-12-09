@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, ValidationError
 from app.core.ollama_client import ollama_client
 from app.graph.state import AgentState
 from app.services.tool_executor import execute_tool, tool_result_summary
-from app.services.workspace import get_workspace
+from app.services.workspace import commit_entry, commit_workspace, get_workspace
 from app.tools.schemas import ToolCall
 
 logger = logging.getLogger(__name__)
@@ -125,7 +125,7 @@ def _strip_fences(code: str) -> str:
     return code
 
 
-def _persist_frontend_files(
+async def _persist_frontend_files(
     task_id: str, uiux_data: Dict[str, Any]
 ) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[str]]:
     """Writes generated frontend files into the task workspace."""
@@ -139,7 +139,7 @@ def _persist_frontend_files(
         if not path:
             errors.append("[UI/UX Designer]: frontend file has no filename; skipped")
             continue
-        result = execute_tool(
+        result = await execute_tool(
             ToolCall(
                 agent=AGENT_NAME,
                 tool="write_file",
@@ -217,7 +217,10 @@ async def uiux_designer_node(
         screen_count = len(uiux_data.get("screens", []))
 
         task_id = state.get("task_id") or "default"
-        generated, tool_log, write_errors = _persist_frontend_files(task_id, uiux_data)
+        generated, tool_log, write_errors = await _persist_frontend_files(task_id, uiux_data)
+        commit_hash = await commit_workspace(task_id, "Generate frontend UI files")
+        if commit_hash:
+            tool_log.append(commit_entry(commit_hash))
 
         _emit_progress(
             "UI/UX design & frontend code ready",
