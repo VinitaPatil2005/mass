@@ -58,7 +58,7 @@ def route_after_tester(state: AgentState) -> str:
     if state.get("review_approved") is False:
         return "orchestrator_router"
     exec_result = state.get("execution_result") or {}
-    if exec_result.get("exit_code", 0) != 0 and state.get("debug_attempts", 0) < 1:
+    if exec_result.get("exit_code", 0) != 0 and state.get("debug_attempts", 0) <= 1:
         return "backend_developer"
     return "security_auditor"
 
@@ -134,7 +134,6 @@ def build_mass_graph():
             "uiux_designer",
             "database_designer",
             "backend_developer",
-            "tester",
             "security_auditor",
             "documentation",
         ],

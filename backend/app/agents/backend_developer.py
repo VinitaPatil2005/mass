@@ -68,6 +68,10 @@ def _build_prompt(state: AgentState) -> str:
         parts.append(f"Database Tables:\n{json.dumps(tables, indent=2)}")
     if state.get("human_feedback"):
         parts.append(f"Human Review Feedback (address this):\n{state['human_feedback']}")
+    exec_result = state.get("execution_result") or {}
+    if exec_result.get("exit_code", 0) != 0:
+        err_out = (exec_result.get("stdout") or "") + "\n" + (exec_result.get("stderr") or "")
+        parts.append(f"Previous Pytest Failure (FIX THIS):\n{err_out.strip()[:1200]}")
     parts.append("Generate the backend architecture and core code files in valid JSON.")
     return "\n\n".join(parts)
 

@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List
 from pydantic import BaseModel, Field, ValidationError
@@ -106,7 +107,7 @@ async def _run_pytest_in_workspace(
     test_files: List[Dict[str, Any]],
 ) -> Dict[str, Any]:
     """Writes generated backend + test files to generated_projects/<task_id> and runs pytest -v."""
-    work_dir = Path("generated_projects") / (task_id or "default_test")
+    work_dir = Path(tempfile.gettempdir()) / "mass_generated_projects" / (task_id or "default_test")
     work_dir.mkdir(parents=True, exist_ok=True)
 
     for f in backend_files:
