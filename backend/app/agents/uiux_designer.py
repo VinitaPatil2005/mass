@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import time
 from typing import Any, Dict, List, Optional
 from langchain_core.runnables import RunnableConfig
@@ -8,8 +9,13 @@ from pydantic import BaseModel, Field, ValidationError
 
 from app.core.ollama_client import ollama_client
 from app.graph.state import AgentState
+from app.services.tool_executor import execute_tool, tool_result_summary
+from app.services.workspace import get_workspace
+from app.tools.schemas import ToolCall
 
 logger = logging.getLogger(__name__)
+
+AGENT_NAME = "uiux_designer"
 
 
 class DesignSystemSpec(BaseModel):
@@ -113,6 +119,43 @@ def _build_prompt(state: AgentState) -> str:
     return "\n\n".join(parts)
 
 
+def _strip_fences(code: str) -> str:
+    code = re.sub(r"^```[\w+-]*\s*\n?", "", code.strip())
+    code = re.sub(r"\n?```\s*$", "", code.strip())
+    return code
+
+
+def _persist_frontend_files(
+    task_id: str, uiux_data: Dict[str, Any]
+) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[str]]:
+    """Writes generated frontend files into the task workspace."""
+    generated: List[Dict[str, Any]] = []
+    tool_log: List[Dict[str, Any]] = []
+    errors: List[str] = []
+
+    for entry in uiux_data.get("frontend_files", []):
+        path = str(entry.get("filename") or "").strip()
+        code = _strip_fences(entry.get("code") or "")
+        if not path:
+            errors.append("[UI/UX Designer]: frontend file has no filename; skipped")
+            continue
+        result = execute_tool(
+            ToolCall(
+                agent=AGENT_NAME,
+                tool="write_file",
+                task_id=task_id,
+                args={"path": path, "content": code, "overwrite": True},
+            )
+        )
+        tool_log.append(tool_result_summary(result))
+        if result.ok:
+            generated.append({"path": path, "chars": len(code)})
+        else:
+            errors.append(f"[UI/UX Designer]: failed to write {path}: {result.error}")
+
+    return generated, tool_log, errors
+
+
 def _normalize_uiux_payload(raw: Dict[str, Any]) -> Dict[str, Any]:
     """Ensures alternative keys (like 'files' or 'components') map cleanly to 'frontend_files'."""
     if not raw.get("frontend_files"):
@@ -173,14 +216,22 @@ async def uiux_designer_node(
         file_count = len(uiux_data.get("frontend_files", []))
         screen_count = len(uiux_data.get("screens", []))
 
+        task_id = state.get("task_id") or "default"
+        generated, tool_log, write_errors = _persist_frontend_files(task_id, uiux_data)
+
         _emit_progress(
             "UI/UX design & frontend code ready",
             f"Generated {screen_count} screens and {file_count} React component files in {elapsed}s",
         )
-        return {
-            **state,
+        update: Dict[str, Any] = {
             "ui_ux_spec": uiux_data,
+            "workspace_path": str(get_workspace(task_id)),
+            "generated_files": generated,
+            "tool_results": tool_log,
         }
+        if write_errors:
+            update["error_logs"] = write_errors
+        return update
 
     except Exception as e:
         elapsed = round(time.perf_counter() - start_time, 1)
