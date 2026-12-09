@@ -8,6 +8,9 @@ from app.graph.orchestrator import mass_orchestrator
 from app.agents.backend_developer import backend_developer_node
 from app.agents.tester import tester_node
 from app.agents.documentation import documentation_node
+from app.tools.filesystem import list_files as fs_list_files
+from app.tools.filesystem import read_file as fs_read_file
+from app.tools.filesystem import write_file as fs_write_file
 
 router = APIRouter()
 
@@ -226,3 +229,35 @@ async def _stream_graph(input_state: Optional[Dict[str, Any]], thread_id: str):
     snapshot = mass_orchestrator.get_state(config)
     if snapshot.next:
         yield f"data: {json.dumps({'thread_id': thread_id, 'status': 'waiting_for_review', 'next': list(snapshot.next)})}\n\n"
+
+
+# --- Workspace file API (used by the IDE frontend to browse/edit generated files) ---
+
+
+class WorkspaceFileWrite(BaseModel):
+    path: str
+    content: str
+
+
+@router.get("/api/workspace/{task_id}/files")
+async def workspace_files(task_id: str):
+    result = fs_list_files(task_id)
+    if not result.ok:
+        raise HTTPException(status_code=400, detail=result.error)
+    return {"task_id": task_id, "files": result.entries}
+
+
+@router.get("/api/workspace/{task_id}/file")
+async def workspace_read_file(task_id: str, path: str):
+    result = fs_read_file(task_id, path)
+    if not result.ok:
+        raise HTTPException(status_code=404, detail=result.error)
+    return {"task_id": task_id, "path": path, "content": result.stdout}
+
+
+@router.put("/api/workspace/{task_id}/file")
+async def workspace_write_file(task_id: str, payload: WorkspaceFileWrite):
+    result = fs_write_file(task_id, payload.path, payload.content, overwrite=True)
+    if not result.ok:
+        raise HTTPException(status_code=400, detail=result.error)
+    return {"task_id": task_id, "path": payload.path, "saved": True}
