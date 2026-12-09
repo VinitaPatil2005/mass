@@ -21,6 +21,8 @@ interface ProgressLog {
   step: string;
   detail?: string;
   timestamp: string;
+  kind?: "progress" | "tool";
+  ok?: boolean;
 }
 
 export default function CreateProject() {
@@ -58,9 +60,26 @@ export default function CreateProject() {
     if (event.thread_id) {
       setThreadId(event.thread_id);
     }
-    if (event.status === "log" && (event as any).message) {
+    if (event.status === "log" && event.message) {
       const ts = new Date().toLocaleTimeString();
-      setLogs((prev) => [...prev, `[${ts}] ${(event as any).message}`]);
+      setLogs((prev) => [...prev, `[${ts}] ${event.message}`]);
+    } else if (event.status === "tool") {
+      setShowThinking(true);
+      setProgressLogs((prev) => [
+        ...prev,
+        {
+          agent: event.agent || "agent",
+          step: `${event.tool || "tool"}${event.exit_code !== undefined && event.exit_code !== null ? ` → exit ${event.exit_code}` : ""}`,
+          detail: event.detail,
+          kind: "tool",
+          ok: event.ok,
+          timestamp: new Date().toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+          }),
+        },
+      ]);
     } else if (event.status === "progress") {
       setShowThinking(true);
       setProgressLogs((prev) => [
@@ -291,8 +310,12 @@ export default function CreateProject() {
                 return (
                   <div key={index} className="flex items-start gap-3 text-xs">
                     <span className="mt-0.5 shrink-0">
-                      {isLatestActive ? (
+                      {isLatestActive && log.kind !== "tool" ? (
                         <span className="inline-block w-3.5 h-3.5 border-2 border-indigo-400/30 border-t-indigo-400 rounded-full animate-spin" />
+                      ) : log.kind === "tool" ? (
+                        <span className={log.ok ? "text-sky-400" : "text-rose-400 font-bold"}>
+                          {log.ok ? "⚙" : "✗"}
+                        </span>
                       ) : (
                         <span className="text-emerald-400 font-bold">✓</span>
                       )}
@@ -363,6 +386,22 @@ export default function CreateProject() {
               </div>
 
               <AgentOutputRenderer agent={ev.agent} data={ev.data} />
+
+              {Array.isArray(ev.data?.generated_files) && ev.data!.generated_files.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-3">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Files in workspace:
+                  </span>
+                  {ev.data!.generated_files.map((file: any, i: number) => (
+                    <span
+                      key={i}
+                      className="text-[11px] font-mono bg-slate-100 border border-slate-200 text-slate-600 px-2 py-0.5 rounded"
+                    >
+                      {file.path}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           ))}
         </div>

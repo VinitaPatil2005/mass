@@ -372,8 +372,45 @@ export default function AgentOutputRenderer({ agent, data }: AgentOutputRenderer
     const payload = data.backend_code || data.test_suite;
     const files = payload?.files || payload?.test_files || [];
     const execResult = data.execution_result;
+    const bugReport = data.bug_report;
     return (
       <div className="space-y-4">
+        {bugReport && (
+          <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-4 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wider text-rose-800">
+                Failure report → sent back to backend developer
+              </span>
+              <span className="text-[11px] font-mono bg-rose-100 text-rose-700 border border-rose-200 px-2 py-0.5 rounded-full">
+                {bugReport.failing_tests?.length || 0} failing test(s)
+              </span>
+            </div>
+            {Array.isArray(bugReport.failing_tests) && bugReport.failing_tests.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {bugReport.failing_tests.map((test: string, i: number) => (
+                  <span key={i} className="text-[11px] font-mono bg-white border border-rose-200 text-rose-700 px-2 py-0.5 rounded">
+                    {test}
+                  </span>
+                ))}
+              </div>
+            )}
+            {Array.isArray(bugReport.files_involved) && bugReport.files_involved.length > 0 && (
+              <div className="text-xs text-slate-600">
+                <strong>Files involved:</strong>{" "}
+                {bugReport.files_involved.map((f: string, i: number) => (
+                  <span key={i} className="font-mono mr-2">
+                    {f}
+                  </span>
+                ))}
+              </div>
+            )}
+            {bugReport.fix_description && (
+              <p className="text-xs text-slate-700 bg-white border border-rose-100 rounded p-2">
+                <strong>Fix description:</strong> {bugReport.fix_description}
+              </p>
+            )}
+          </div>
+        )}
         {execResult && (
           <div className="rounded-xl border border-slate-800 bg-slate-950 text-slate-100 p-4 space-y-2">
             <div className="flex items-center justify-between text-xs">

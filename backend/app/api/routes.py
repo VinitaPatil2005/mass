@@ -49,13 +49,32 @@ class DocumentationTestRequest(BaseModel):
 
 AGENT_PAYLOAD_KEYS = {
     "requirement_analyst": ["requirements"],
-    "uiux_designer": ["ui_ux_spec"],
-    "database_designer": ["database_schema"],
-    "backend_developer": ["backend_code", "generated_code"],
-    "tester": ["test_suite", "execution_result"],
-    "security_auditor": ["security_report"],
-    "documentation": ["documentation", "is_complete"],
+    "uiux_designer": ["ui_ux_spec", "generated_files", "tool_results"],
+    "database_designer": ["database_schema", "generated_files", "tool_results"],
+    "backend_developer": ["backend_code", "generated_code", "generated_files", "tool_results"],
+    "tester": ["test_suite", "execution_result", "bug_report", "tool_results"],
+    "security_auditor": ["security_report", "tool_results"],
+    "documentation": ["documentation", "is_complete", "generated_files", "tool_results"],
 }
+
+
+def _tool_event(thread_id: str, node_name: str, entry: Dict[str, Any]) -> str:
+    """SSE frame describing one tool invocation (file write, command run, ...)."""
+    detail = entry.get("error") or entry.get("warning") or ""
+    if not detail and entry.get("entries"):
+        detail = "; ".join(str(e) for e in entry["entries"][:5])
+    if not detail and entry.get("diff"):
+        detail = entry["diff"][:500]
+    event = {
+        "thread_id": thread_id,
+        "agent": node_name,
+        "status": "tool",
+        "tool": entry.get("tool"),
+        "ok": bool(entry.get("ok")),
+        "exit_code": entry.get("exit_code"),
+        "detail": detail,
+    }
+    return f"data: {json.dumps(event)}\n\n"
 
 
 def _extract_payload(node_name: str, node_output: Dict[str, Any]) -> Dict[str, Any]:
@@ -192,6 +211,10 @@ async def _stream_graph(input_state: Optional[Dict[str, Any]], thread_id: str):
             for node_name, node_output in chunk.items():
                 if node_name == "__interrupt__":
                     continue
+                if isinstance(node_output, dict):
+                    for entry in node_output.get("tool_results") or []:
+                        if isinstance(entry, dict):
+                            yield _tool_event(thread_id, node_name, entry)
                 data = {
                     "thread_id": thread_id,
                     "agent": node_name,
