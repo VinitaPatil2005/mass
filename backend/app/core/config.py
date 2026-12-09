@@ -13,6 +13,12 @@ class Settings(BaseSettings):
     backend_port: int = 8005
     cors_origins: str = "http://localhost:5173"
 
+    # Agent workspace tools
+    enable_agent_tools: bool = True
+    workspace_root: str = "./generated_projects"
+    command_timeout: int = 60
+    allowed_commands: str = ""  # comma-separated override; empty = per-agent policy
+
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     @property
