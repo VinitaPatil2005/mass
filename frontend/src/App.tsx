@@ -1,7 +1,7 @@
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import Layout from "./components/Layout";
 import Dashboard from "./pages/Dashboard";
-import CreateProject from "./pages/CreateProject";
+import IDEWorkspace from "./pages/IDEWorkspace";
 import ProjectDetails from "./pages/ProjectDetails";
 
 export default function App() {
@@ -10,7 +10,7 @@ export default function App() {
       <Layout>
         <Routes>
           <Route path="/" element={<Dashboard />} />
-          <Route path="/create" element={<CreateProject />} />
+          <Route path="/create" element={<IDEWorkspace />} />
           <Route path="/projects/:id" element={<ProjectDetails />} />
         </Routes>
       </Layout>
