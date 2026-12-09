@@ -1,7 +1,9 @@
 import json
 import logging
+import time
 from typing import Any, Dict, List, Optional
 from langchain_core.runnables import RunnableConfig
+from langgraph.config import get_stream_writer
 from pydantic import BaseModel, Field, ValidationError
 
 from app.core.ollama_client import ollama_client
@@ -42,16 +44,22 @@ class DatabaseSchemaOutput(BaseModel):
     design_notes: List[str] = Field(default_factory=list)
 
 
-DATABASE_DESIGNER_SYSTEM_PROMPT = """You are a Senior Database Designer AI.
-Given a user project request, requirements, and optional human feedback, design a normalized, production-ready relational database schema.
+DATABASE_DESIGNER_SYSTEM_PROMPT = """You are a Principal Database Architect and Senior PostgreSQL Engineer.
+Given a project request, approved requirements, and optional human feedback, design a normalized (3NF), production-ready relational database schema.
+
+Strict Schema & SQL Rules:
+- Match the database engine requested in requirements.tech_stack.database (default to "postgresql" if unspecified).
+- Define every required entity table with explicit primary keys (UUID or SERIAL), foreign key references, NOT NULL constraints, and created_at / updated_at timestamps.
+- Write the COMPLETE, runnable SQL DDL script inside "sql_ddl" (all CREATE TABLE statements, foreign keys, and CREATE INDEX statements separated by \\n). Never truncate or use "..." placeholders.
+- Keep column descriptions brief so the full schema and SQL DDL complete within token limits.
 
 Return ONLY a valid JSON object matching this exact structure:
 {
   "database_type": "postgresql",
   "tables": [
     {
-      "name": "table_name",
-      "description": "What this table stores",
+      "name": "<snake_case_table_name>",
+      "description": "<What this table stores>",
       "columns": [
         {
           "name": "id",
@@ -63,55 +71,119 @@ Return ONLY a valid JSON object matching this exact structure:
           "references": null
         }
       ],
-      "indexes": ["CREATE INDEX idx_table_col ON table_name(col);"]
+      "indexes": ["CREATE INDEX idx_<table>_<col> ON <table>(<col>);"]
     }
   ],
   "relationships": [
     {
-      "from_table": "child_table",
-      "to_table": "parent_table",
+      "from_table": "<child_table>",
+      "to_table": "<parent_table>",
       "type": "many-to-one",
-      "foreign_key": "parent_id"
+      "foreign_key": "<parent_id>"
     }
   ],
   "sql_ddl": "CREATE TABLE ...;",
-  "design_notes": ["Normalization or data integrity note"]
+  "design_notes": ["<Normalization, indexing, or data integrity note>"]
 }"""
+
+
+def _emit_progress(step: str, detail: str = "") -> None:
+    """Emits a live background step event over LangGraph's custom SSE stream."""
+    try:
+        writer = get_stream_writer()
+        writer({
+            "agent": "database_designer",
+            "step": step,
+            "detail": detail,
+        })
+    except Exception:
+        # Safely ignored when invoked outside a LangGraph stream
+        pass
 
 
 def _build_prompt(state: AgentState) -> str:
     parts = [f"Project Request: {state['user_prompt']}"]
+
     if state.get("requirements"):
-        parts.append(f"Requirements:\n{json.dumps(state['requirements'], indent=2)}")
+        parts.append(
+            f"Approved Requirements Specification:\n{json.dumps(state['requirements'], indent=2)}"
+        )
+
+    if state.get("ui_ux_spec") and isinstance(state["ui_ux_spec"], dict):
+        screens = state["ui_ux_spec"].get("screens", [])
+        if screens:
+            parts.append(f"UI/UX Screens Context:\n{json.dumps(screens, indent=2)}")
+
     if state.get("human_feedback"):
-        parts.append(f"Human Review Feedback (address this):\n{state['human_feedback']}")
+        parts.append(
+            f"Human Review Feedback (address these schema changes):\n{state['human_feedback']}"
+        )
+
+    parts.append(
+        "Design all normalized tables, foreign key relationships, indexes, and the full runnable SQL DDL script. Return ONLY valid JSON."
+    )
     return "\n\n".join(parts)
 
 
 async def database_designer_node(
     state: AgentState, config: Optional[RunnableConfig] = None
 ) -> AgentState:
-    """LangGraph node that designs the database schema and SQL DDL."""
+    """LangGraph node that designs the normalized database schema and runnable SQL DDL."""
+    start_time = time.perf_counter()
+
+    _emit_progress(
+        "Analyzing entities & data requirements",
+        "Mapping user roles, core features, and UI screens into relational entities",
+    )
     prompt = _build_prompt(state)
 
-    raw_response = await ollama_client.generate_json(
-        prompt=prompt,
-        system_prompt=DATABASE_DESIGNER_SYSTEM_PROMPT,
-    )
+    try:
+        _emit_progress(
+            "Designing normalized schema & SQL DDL",
+            "Generating tables, primary/foreign keys, indexes, and complete CREATE TABLE DDL",
+        )
+        raw_response = await ollama_client.generate_json(
+            prompt=prompt,
+            system_prompt=DATABASE_DESIGNER_SYSTEM_PROMPT,
+            num_ctx=4096,
+            num_predict=2000,
+        )
 
-    if isinstance(raw_response, dict):
-        try:
-            validated = DatabaseSchemaOutput.model_validate(raw_response)
-            schema_data: Dict[str, Any] = validated.model_dump()
-        except ValidationError as exc:
-            logger.warning("DatabaseSchemaOutput validation partial fallback: %s", exc)
-            schema_data = raw_response
-    else:
-        schema_data = DatabaseSchemaOutput(
-            design_notes=[f"Unexpected non-dict LLM response: {raw_response}"]
-        ).model_dump()
+        _emit_progress(
+            "Validating relational schema & DDL",
+            "Checking column types, foreign key references, and SQL syntax structure",
+        )
+        if isinstance(raw_response, dict):
+            try:
+                validated = DatabaseSchemaOutput.model_validate(raw_response)
+                schema_data: Dict[str, Any] = validated.model_dump()
+            except ValidationError as exc:
+                logger.warning("DatabaseSchemaOutput validation partial fallback: %s", exc)
+                schema_data = raw_response
+        else:
+            schema_data = DatabaseSchemaOutput(
+                design_notes=[f"Unexpected non-dict LLM response: {raw_response}"]
+            ).model_dump()
 
-    return {
-        **state,
-        "database_schema": schema_data,
-    }
+        elapsed = round(time.perf_counter() - start_time, 1)
+        table_count = len(schema_data.get("tables", []))
+        rel_count = len(schema_data.get("relationships", []))
+
+        _emit_progress(
+            "Database schema & DDL ready",
+            f"Designed {table_count} normalized tables and {rel_count} relationships in {elapsed}s",
+        )
+        return {
+            **state,
+            "database_schema": schema_data,
+        }
+
+    except Exception as e:
+        elapsed = round(time.perf_counter() - start_time, 1)
+        logger.error("Database designer node failed after %ss: %s", elapsed, e)
+        _emit_progress("Database design failed", f"Failed after {elapsed}s: {str(e)}")
+        return {
+            **state,
+            "database_schema": None,
+            "error_logs": [*state.get("error_logs", []), f"[Database Designer Error]: {str(e)}"],
+        }

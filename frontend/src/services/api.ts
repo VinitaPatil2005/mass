@@ -63,7 +63,9 @@ export async function getProject(id: string) {
 export interface StreamEvent {
   thread_id: string;
   agent?: string;
-  status: "completed" | "waiting_for_review";
+  status: "progress" | "completed" | "waiting_for_review";
+  step?: string;
+  detail?: string;
   data?: Record<string, any>;
   next?: string[];
 }
