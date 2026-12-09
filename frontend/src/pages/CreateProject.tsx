@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useRef, useEffect } from "react";
 import {
   streamOrchestration,
   submitOrchestrationReview,
@@ -16,6 +16,13 @@ const PIPELINE_STAGES = [
   { id: "documentation", label: "Docs" },
 ];
 
+interface ProgressLog {
+  agent: string;
+  step: string;
+  detail?: string;
+  timestamp: string;
+}
+
 export default function CreateProject() {
   const [req, setReq] = useState(
     "Build a task management app with auth, task CRUD, assignment, status, search, admin dashboard."
@@ -23,18 +30,61 @@ export default function CreateProject() {
   const [name, setName] = useState("");
   const [threadId, setThreadId] = useState<string>("");
   const [events, setEvents] = useState<StreamEvent[]>([]);
+  const [progressLogs, setProgressLogs] = useState<ProgressLog[]>([]);
+  const [showThinking, setShowThinking] = useState(true);
   const [waitingNext, setWaitingNext] = useState<string[] | null>(null);
   const [feedback, setFeedback] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const stageStartRef = useRef<number>(0);
+  const [liveElapsed, setLiveElapsed] = useState<number>(0);
+  const [stageDurations, setStageDurations] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    if (!isStreaming) return;
+    const interval = setInterval(() => {
+      if (stageStartRef.current > 0) {
+        setLiveElapsed(
+          Number(((performance.now() - stageStartRef.current) / 1000).toFixed(1))
+        );
+      }
+    }, 100);
+    return () => clearInterval(interval);
+  }, [isStreaming]);
+
   function handleStreamEvent(event: StreamEvent) {
     if (event.thread_id) {
       setThreadId(event.thread_id);
     }
-    if (event.status === "completed") {
+
+    if (event.status === "progress") {
+      setShowThinking(true);
+      setProgressLogs((prev) => [
+        ...prev,
+        {
+          agent: event.agent || "agent",
+          step: event.step || "Working...",
+          detail: event.detail,
+          timestamp: new Date().toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+          }),
+        },
+      ]);
+    } else if (event.status === "completed") {
+      const tookSeconds = Number(
+        ((performance.now() - stageStartRef.current) / 1000).toFixed(1)
+      );
+      if (event.agent) {
+        setStageDurations((prev) => ({ ...prev, [event.agent!]: tookSeconds }));
+      }
+      stageStartRef.current = performance.now();
+
       setEvents((prev) => [...prev, event]);
       setWaitingNext(null);
+      setShowThinking(false);
     } else if (event.status === "waiting_for_review") {
       setWaitingNext(event.next || []);
     }
@@ -44,7 +94,11 @@ export default function CreateProject() {
     e.preventDefault();
     setError(null);
     setEvents([]);
+    setProgressLogs([]);
+    setStageDurations({});
     setWaitingNext(null);
+    stageStartRef.current = performance.now();
+    setLiveElapsed(0);
     setIsStreaming(true);
 
     const fullPrompt = name.trim() ? `Project Name: ${name.trim()}\n${req}` : req;
@@ -61,6 +115,8 @@ export default function CreateProject() {
   async function handleReview(approved: boolean) {
     if (!threadId) return;
     setError(null);
+    stageStartRef.current = performance.now();
+    setLiveElapsed(0);
     setIsStreaming(true);
 
     try {
@@ -79,6 +135,9 @@ export default function CreateProject() {
   }
 
   const completedAgents = new Set(events.map((e) => e.agent));
+  const totalElapsed = Object.values(stageDurations)
+    .reduce((sum, val) => sum + val, 0)
+    .toFixed(1);
 
   return (
     <div className="max-w-5xl mx-auto space-y-6 pb-12">
@@ -90,11 +149,18 @@ export default function CreateProject() {
             Autonomous 7-agent engineering pipeline with human-in-the-loop review gates
           </p>
         </div>
-        {threadId && (
-          <span className="text-xs font-mono bg-slate-100 text-slate-600 px-3 py-1.5 rounded-lg border border-slate-200">
-            Thread: {threadId.slice(0, 12)}...
-          </span>
-        )}
+        <div className="flex items-center gap-2">
+          {Number(totalElapsed) > 0 && (
+            <span className="text-xs font-mono bg-indigo-50 text-indigo-700 px-3 py-1.5 rounded-lg border border-indigo-200">
+              Total Time: {totalElapsed}s
+            </span>
+          )}
+          {threadId && (
+            <span className="text-xs font-mono bg-slate-100 text-slate-600 px-3 py-1.5 rounded-lg border border-slate-200">
+              Thread: {threadId.slice(0, 12)}...
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Pipeline Progress Stepper */}
@@ -176,7 +242,7 @@ export default function CreateProject() {
             {isStreaming && (
               <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
             )}
-            {isStreaming ? "Agent Working..." : "Generate Project"}
+            {isStreaming ? `Agent Working (${liveElapsed.toFixed(1)}s)...` : "Generate Project"}
           </button>
         </div>
       </form>
@@ -185,6 +251,70 @@ export default function CreateProject() {
       {error && (
         <div className="text-sm text-rose-700 bg-rose-50 border border-rose-200 p-4 rounded-xl">
           {error}
+        </div>
+      )}
+
+      {/* Live Background Thinking / Process Drawer */}
+      {progressLogs.length > 0 && (
+        <div className="bg-slate-900 text-slate-100 border border-slate-800 rounded-2xl overflow-hidden shadow-sm">
+          <button
+            type="button"
+            onClick={() => setShowThinking((prev) => !prev)}
+            className="w-full px-5 py-3.5 flex items-center justify-between text-left hover:bg-slate-800/60 transition"
+          >
+            <div className="flex items-center gap-2.5">
+              {isStreaming ? (
+                <span className="w-2.5 h-2.5 rounded-full bg-indigo-400 animate-ping" />
+              ) : (
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
+              )}
+              <span className="text-xs font-semibold uppercase tracking-wider text-slate-200">
+                {isStreaming
+                  ? `${progressLogs[progressLogs.length - 1].agent.replace(/_/g, " ")} — ${
+                      progressLogs[progressLogs.length - 1].step
+                    } (${liveElapsed.toFixed(1)}s)`
+                  : `Completed ${progressLogs.length} background steps in ${totalElapsed}s`}
+              </span>
+            </div>
+            <span className="text-xs text-slate-400">
+              {showThinking ? "Hide steps ▲" : "Show steps ▼"}
+            </span>
+          </button>
+
+          {showThinking && (
+            <div className="px-5 pb-4 pt-1 border-t border-slate-800 space-y-2.5">
+              {progressLogs.map((log, index) => {
+                const isLatestActive = isStreaming && index === progressLogs.length - 1;
+                return (
+                  <div key={index} className="flex items-start gap-3 text-xs">
+                    <span className="mt-0.5 shrink-0">
+                      {isLatestActive ? (
+                        <span className="inline-block w-3.5 h-3.5 border-2 border-indigo-400/30 border-t-indigo-400 rounded-full animate-spin" />
+                      ) : (
+                        <span className="text-emerald-400 font-bold">✓</span>
+                      )}
+                    </span>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-slate-200">
+                          <span className="text-indigo-400 font-mono mr-1.5">
+                            [{log.agent.replace(/_/g, " ")}]
+                          </span>
+                          {log.step}
+                        </span>
+                        <span className="text-[11px] font-mono text-slate-500 shrink-0">
+                          {log.timestamp}
+                        </span>
+                      </div>
+                      {log.detail && (
+                        <p className="text-slate-400 mt-0.5">{log.detail}</p>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -203,9 +333,16 @@ export default function CreateProject() {
                     {ev.agent?.replace(/_/g, " ")}
                   </h2>
                 </div>
-                <span className="text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 px-2.5 py-0.5 rounded-full">
-                  Completed
-                </span>
+                <div className="flex items-center gap-2">
+                  {ev.agent && stageDurations[ev.agent] !== undefined && (
+                    <span className="text-xs font-mono text-slate-600 bg-slate-100 border border-slate-200 px-2.5 py-0.5 rounded-full">
+                      ⏱ Generated in {stageDurations[ev.agent]}s
+                    </span>
+                  )}
+                  <span className="text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 px-2.5 py-0.5 rounded-full">
+                    Completed
+                  </span>
+                </div>
               </div>
 
               <AgentOutputRenderer agent={ev.agent} data={ev.data} />

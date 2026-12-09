@@ -1,6 +1,8 @@
 import logging
+import time
 from typing import Any, Dict, List, Literal, Optional
 from langchain_core.runnables import RunnableConfig
+from langgraph.config import get_stream_writer
 from pydantic import BaseModel, Field, ValidationError
 
 from app.core.ollama_client import ollama_client
@@ -67,6 +69,20 @@ Return ONLY a valid JSON object matching this exact structure:
 }"""
 
 
+def _emit_progress(step: str, detail: str = "") -> None:
+    """Emits a live background step event over LangGraph's custom SSE stream."""
+    try:
+        writer = get_stream_writer()
+        writer({
+            "agent": "requirement_analyst",
+            "step": step,
+            "detail": detail,
+        })
+    except Exception:
+        # Safely ignored when invoked outside a LangGraph stream (e.g., direct API test)
+        pass
+
+
 def _build_prompt(state: AgentState) -> str:
     parts = [f"Project Request: {state['user_prompt']}"]
     if state.get("human_feedback"):
@@ -79,9 +95,19 @@ async def requirement_analyst_node(
     state: AgentState, config: Optional[RunnableConfig] = None
 ) -> AgentState:
     """LangGraph node that extracts structured functional and technical requirements."""
+    start_time = time.perf_counter()
+
+    _emit_progress(
+        "Parsing project prompt",
+        "Reading user goals and checking for human review feedback",
+    )
     prompt = _build_prompt(state)
 
     try:
+        _emit_progress(
+            "Analyzing requirements with Qwen2.5-Coder",
+            "Extracting user roles, core features, and recommended tech stack",
+        )
         raw_response = await ollama_client.generate_json(
             prompt=prompt,
             system_prompt=REQUIREMENT_ANALYST_SYSTEM_PROMPT,
@@ -89,6 +115,10 @@ async def requirement_analyst_node(
             num_predict=900,
         )
 
+        _emit_progress(
+            "Validating requirement schema",
+            "Checking feature priorities, tech stack layers, and UI routing flag",
+        )
         if isinstance(raw_response, dict):
             try:
                 validated = RequirementsOutput.model_validate(raw_response)
@@ -101,13 +131,20 @@ async def requirement_analyst_node(
                 summary=f"Unexpected non-dict LLM response: {raw_response}"
             ).model_dump()
 
+        elapsed = round(time.perf_counter() - start_time, 1)
+        _emit_progress(
+            "Specification ready",
+            f"Identified {len(req_data.get('features', []))} core features for {req_data.get('project_name', 'project')} in {elapsed}s",
+        )
         return {
             **state,
             "requirements": req_data,
         }
 
     except Exception as e:
-        logger.error("Requirement analyst node failed: %s", e)
+        elapsed = round(time.perf_counter() - start_time, 1)
+        logger.error("Requirement analyst node failed after %ss: %s", elapsed, e)
+        _emit_progress("Requirement analysis failed", f"Failed after {elapsed}s: {str(e)}")
         return {
             **state,
             "requirements": None,

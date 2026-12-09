@@ -1,7 +1,9 @@
 import json
 import logging
+import time
 from typing import Any, Dict, List, Optional
 from langchain_core.runnables import RunnableConfig
+from langgraph.config import get_stream_writer
 from pydantic import BaseModel, Field, ValidationError
 
 from app.core.ollama_client import ollama_client
@@ -10,33 +12,19 @@ from app.graph.state import AgentState
 logger = logging.getLogger(__name__)
 
 
-class ThemeSpec(BaseModel):
-    primary_color: str = "#3B82F6"
-    secondary_color: str = "#6366F1"
-    background_color: str = "#0F172A"
-    surface_color: str = "#1E293B"
-    text_color: str = "#F8FAFC"
+class DesignSystemSpec(BaseModel):
+    theme: str = "Modern Light"
+    primary_color: str = "indigo-600"
+    accent_color: str = "emerald-600"
     typography: str = "Inter, sans-serif"
-    layout_type: str = "responsive-sidebar"
-
-
-class ComponentSpec(BaseModel):
-    name: str
-    type: str
-    description: str = ""
-    props_or_fields: List[str] = Field(default_factory=list)
+    layout_pattern: str = "Sidebar + Top Header + Responsive Grid"
 
 
 class ScreenSpec(BaseModel):
     name: str
-    route: str
+    route: str = "/"
     purpose: str = ""
-    components: List[ComponentSpec] = Field(default_factory=list)
-
-
-class UserFlowSpec(BaseModel):
-    flow_name: str
-    steps: List[str] = Field(default_factory=list)
+    key_components: List[str] = Field(default_factory=list)
 
 
 class FrontendFileSpec(BaseModel):
@@ -45,113 +33,161 @@ class FrontendFileSpec(BaseModel):
     code: str
 
 
-class UIUXDesignOutput(BaseModel):
-    framework_recommendation: str = "React + Tailwind CSS"
-    theme: ThemeSpec = Field(default_factory=ThemeSpec)
+class UIUXOutput(BaseModel):
+    design_system: DesignSystemSpec = Field(default_factory=DesignSystemSpec)
     screens: List[ScreenSpec] = Field(default_factory=list)
-    user_flows: List[UserFlowSpec] = Field(default_factory=list)
     frontend_files: List[FrontendFileSpec] = Field(default_factory=list)
-    accessibility_notes: List[str] = Field(default_factory=list)
 
 
-UIUX_DESIGNER_SYSTEM_PROMPT = """You are a Principal UI/UX Designer & Frontend Architect AI.
-Given a user project request, requirements, optional database schema, and optional human feedback:
-1. Design a cohesive, accessible UI/UX specification with distinct, high-contrast colors (primary_color MUST contrast clearly against background_color and surface_color).
-2. Generate complete, production-ready frontend code files matching the screens and components you designed.
+UIUX_DESIGNER_SYSTEM_PROMPT = """You are a Principal UI/UX Architect and Senior React + Tailwind CSS Frontend Engineer.
+Design a complete, cohesive user interface and write full, production-ready React TypeScript (.tsx) files based on the project requirements.
 
-Rules for frontend_files:
-- Include proper file paths (e.g., "src/App.jsx", "src/pages/Dashboard.jsx", "src/components/QuickAddModal.jsx").
-- Write complete, functional code using Tailwind CSS classes, React hooks (useState), and clean responsive layouts—never leave TODOs or placeholder comments.
-- Ensure every JSON string properly escapes newlines and quotes.
+Strict Code Quality Rules:
+- Generate 3 to 4 complete, self-contained .tsx files inside "frontend_files" (for example: "src/App.tsx", "src/components/Sidebar.tsx", "src/pages/DashboardPage.tsx", and a core feature/form page).
+- Write FULL, working React + Tailwind CSS code in every file—include imports, TypeScript interfaces, useState/useEffect hooks, realistic state handlers, search/filter inputs, modal or form inputs, status badges, and clean responsive Tailwind layouts.
+- NEVER use lazy placeholders like "// TODO", "// add logic here", or truncated snippets.
+- Escape newlines properly as \\n inside JSON string values so the JSON parses cleanly.
 
 Return ONLY a valid JSON object matching this exact structure:
 {
-  "framework_recommendation": "React + Tailwind CSS",
-  "theme": {
-    "primary_color": "#3B82F6",
-    "secondary_color": "#6366F1",
-    "background_color": "#0F172A",
-    "surface_color": "#1E293B",
-    "text_color": "#F8FAFC",
-    "typography": "Inter, sans-serif",
-    "layout_type": "responsive-sidebar"
+  "design_system": {
+    "theme": "<Visual theme style>",
+    "primary_color": "<Tailwind color class e.g. indigo-600>",
+    "accent_color": "<Tailwind accent class e.g. emerald-600>",
+    "typography": "<Font family>",
+    "layout_pattern": "<Navigation & page structure>"
   },
   "screens": [
     {
-      "name": "Dashboard",
-      "route": "/dashboard",
-      "purpose": "Main overview screen",
-      "components": [
-        {
-          "name": "StatsCard",
-          "type": "card",
-          "description": "Displays key summary metrics",
-          "props_or_fields": ["title", "value", "trend"]
-        }
-      ]
-    }
-  ],
-  "user_flows": [
-    {
-      "flow_name": "Primary User Flow",
-      "steps": ["Step 1", "Step 2"]
+      "name": "<Screen Name>",
+      "route": "</route-path>",
+      "purpose": "<What the user accomplishes on this screen>",
+      "key_components": ["<ComponentA>", "<ComponentB>"]
     }
   ],
   "frontend_files": [
     {
-      "filename": "src/App.jsx",
-      "description": "Root layout with sidebar navigation and screen routing",
-      "code": "import React, { useState } from 'react';\n\nexport default function App() {\n  return <div className=\"min-h-screen bg-slate-900 text-slate-50\">...</div>;\n}"
+      "filename": "src/pages/DashboardPage.tsx",
+      "description": "<Clear explanation of what this component renders>",
+      "code": "import React, { useState } from 'react';\\n\\nexport default function DashboardPage() { ... }"
     }
-  ],
-  "accessibility_notes": ["Ensure WCAG AA contrast ratio >= 4.5:1 and visible focus rings"]
+  ]
 }"""
+
+
+def _emit_progress(step: str, detail: str = "") -> None:
+    """Emits a live background step event over LangGraph's custom SSE stream."""
+    try:
+        writer = get_stream_writer()
+        writer({
+            "agent": "uiux_designer",
+            "step": step,
+            "detail": detail,
+        })
+    except Exception:
+        # Safe no-op when invoked outside a LangGraph stream (e.g., direct /api/agents/uiux test)
+        pass
 
 
 def _build_prompt(state: AgentState) -> str:
     parts = [f"Project Request: {state['user_prompt']}"]
+
     if state.get("requirements"):
-        parts.append(f"Requirements:\n{json.dumps(state['requirements'], indent=2)}")
+        parts.append(
+            f"Approved Requirements Specification:\n{json.dumps(state['requirements'], indent=2)}"
+        )
+
     if state.get("database_schema"):
-        tables = [
-            t.get("name")
-            for t in state["database_schema"].get("tables", [])
-            if isinstance(t, dict)
-        ]
-        if tables:
-            parts.append(f"Database Entities: {', '.join(tables)}")
+        parts.append(
+            f"Database Schema Context:\n{json.dumps(state['database_schema'], indent=2)}"
+        )
+
     if state.get("human_feedback"):
-        parts.append(f"Human Review Feedback (address this):\n{state['human_feedback']}")
+        parts.append(
+            f"Human Review Feedback (prioritize these UI/UX changes):\n{state['human_feedback']}"
+        )
+
     parts.append(
-        "Generate the complete UI/UX specification AND runnable frontend_files with full code."
+        "Create the design system, screen architecture, and 3-4 complete, richly styled React + Tailwind .tsx files. Return ONLY valid JSON."
     )
     return "\n\n".join(parts)
+
+
+def _normalize_uiux_payload(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """Ensures alternative keys (like 'files' or 'components') map cleanly to 'frontend_files'."""
+    if not raw.get("frontend_files"):
+        for alt_key in ("files", "components", "code_files", "ui_files"):
+            if isinstance(raw.get(alt_key), list) and raw[alt_key]:
+                raw["frontend_files"] = raw[alt_key]
+                break
+    return raw
 
 
 async def uiux_designer_node(
     state: AgentState, config: Optional[RunnableConfig] = None
 ) -> AgentState:
-    """LangGraph node that designs the UI/UX spec and generates complete frontend code files."""
+    """LangGraph node that designs the UI/UX system and generates full React + Tailwind files."""
+    start_time = time.perf_counter()
+
+    _emit_progress(
+        "Reviewing approved requirements",
+        "Mapping user roles and core features into screens and navigation routes",
+    )
     prompt = _build_prompt(state)
 
-    raw_response = await ollama_client.generate_json(
-        prompt=prompt,
-        system_prompt=UIUX_DESIGNER_SYSTEM_PROMPT,
-    )
+    try:
+        _emit_progress(
+            "Designing UI system & coding React components",
+            "Generating responsive Tailwind layouts, interactive forms, and .tsx component files",
+        )
+        raw_response = await ollama_client.generate_json(
+            prompt=prompt,
+            system_prompt=UIUX_DESIGNER_SYSTEM_PROMPT,
+            num_ctx=4096,
+            num_predict=2400,
+        )
 
-    if isinstance(raw_response, dict):
-        try:
-            validated = UIUXDesignOutput.model_validate(raw_response)
-            uiux_data: Dict[str, Any] = validated.model_dump()
-        except ValidationError as exc:
-            logger.warning("UIUXDesignOutput validation partial fallback: %s", exc)
-            uiux_data = raw_response
-    else:
-        uiux_data = UIUXDesignOutput(
-            accessibility_notes=[f"Unexpected non-dict LLM response: {raw_response}"]
-        ).model_dump()
+        _emit_progress(
+            "Validating UI/UX specification & component files",
+            "Checking screen routes, design tokens, and generated .tsx file structure",
+        )
+        if isinstance(raw_response, dict):
+            normalized = _normalize_uiux_payload(dict(raw_response))
+            try:
+                validated = UIUXOutput.model_validate(normalized)
+                uiux_data: Dict[str, Any] = validated.model_dump()
+            except ValidationError as exc:
+                logger.warning("UIUXOutput validation partial fallback: %s", exc)
+                uiux_data = normalized
+        else:
+            uiux_data = UIUXOutput(
+                screens=[
+                    ScreenSpec(
+                        name="Fallback Screen",
+                        purpose=f"Unexpected non-dict LLM response: {raw_response}",
+                    )
+                ]
+            ).model_dump()
 
-    return {
-        **state,
-        "ui_ux_spec": uiux_data,
-    }
+        elapsed = round(time.perf_counter() - start_time, 1)
+        file_count = len(uiux_data.get("frontend_files", []))
+        screen_count = len(uiux_data.get("screens", []))
+
+        _emit_progress(
+            "UI/UX design & frontend code ready",
+            f"Generated {screen_count} screens and {file_count} React component files in {elapsed}s",
+        )
+        return {
+            **state,
+            "ui_ux_spec": uiux_data,
+        }
+
+    except Exception as e:
+        elapsed = round(time.perf_counter() - start_time, 1)
+        logger.error("UI/UX designer node failed after %ss: %s", elapsed, e)
+        _emit_progress("UI/UX generation failed", f"Failed after {elapsed}s: {str(e)}")
+        return {
+            **state,
+            "ui_ux_spec": None,
+            "error_logs": [*state.get("error_logs", []), f"[UI/UX Designer Error]: {str(e)}"],
+        }
