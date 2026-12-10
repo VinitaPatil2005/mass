@@ -34,14 +34,14 @@ function buildTree(files: string[]): TreeNode {
 
 function fileColor(name: string): string {
   const ext = name.split(".").pop()?.toLowerCase() || "";
-  if (["py"].includes(ext)) return "text-emerald-400";
-  if (["ts", "tsx", "js", "jsx"].includes(ext)) return "text-sky-400";
-  if (["json", "yml", "yaml", "toml"].includes(ext)) return "text-amber-400";
+  if (["py"].includes(ext)) return "text-success";
+  if (["ts", "tsx", "js", "jsx"].includes(ext)) return "text-accent";
+  if (["json", "yml", "yaml", "toml"].includes(ext)) return "text-warning";
   if (["sql"].includes(ext)) return "text-violet-400";
-  if (["md"].includes(ext)) return "text-slate-400";
+  if (["md"].includes(ext)) return "text-secondary";
   if (["css"].includes(ext)) return "text-pink-400";
   if (["html"].includes(ext)) return "text-orange-400";
-  return "text-slate-500";
+  return "text-muted";
 }
 
 function sortedChildren(node: TreeNode): TreeNode[] {
@@ -77,8 +77,8 @@ function TreeRow({
         style={indent}
         className={`w-full text-left flex items-center gap-1.5 py-[3px] pr-2 text-xs font-mono truncate transition ${
           isSelected
-            ? "bg-indigo-500/15 text-indigo-200 border-r-2 border-indigo-400"
-            : "text-slate-400 hover:bg-[#161e30] hover:text-slate-200"
+            ? "bg-accent/10 text-accent border-r-2 border-accent"
+            : "text-muted hover:bg-elevated hover:text-ink"
         }`}
       >
         <span className={`${fileColor(node.name)} shrink-0`}>◆</span>
@@ -94,9 +94,9 @@ function TreeRow({
         type="button"
         onClick={() => toggle(node.path)}
         style={indent}
-        className="w-full text-left flex items-center gap-1.5 py-[3px] pr-2 text-xs font-medium text-slate-300 hover:bg-[#161e30] transition"
+        className="w-full text-left flex items-center gap-1.5 py-[3px] pr-2 text-xs font-medium text-secondary hover:bg-elevated hover:text-ink transition"
       >
-        <span className="text-slate-500 w-3 shrink-0">{isOpen ? "▾" : "▸"}</span>
+        <span className="text-muted w-3 shrink-0">{isOpen ? "▾" : "▸"}</span>
         <span className="truncate">{node.name}/</span>
       </button>
       {isOpen &&
@@ -133,13 +133,13 @@ export default function FileTree({ files, selected, onSelect, onRefresh, refresh
       <div className="ide-panel-header">
         <span>Explorer</span>
         <div className="flex items-center gap-2">
-          <span className="text-[10px] text-slate-600 normal-case">{files.length} files</span>
+          <span className="text-[10px] text-muted normal-case">{files.length} files</span>
           {onRefresh && (
             <button
               type="button"
               onClick={onRefresh}
               disabled={refreshing}
-              className="text-slate-500 hover:text-indigo-300 disabled:opacity-40 normal-case"
+              className="text-muted hover:text-accent disabled:opacity-40 normal-case"
               title="Refresh file list"
             >
               ↻
@@ -149,7 +149,7 @@ export default function FileTree({ files, selected, onSelect, onRefresh, refresh
       </div>
       <div className="flex-1 overflow-y-auto ide-scroll py-1">
         {files.length === 0 ? (
-          <div className="px-3 py-6 text-xs text-slate-600 leading-relaxed">
+          <div className="px-3 py-6 text-xs text-muted leading-relaxed">
             No files yet.
             <br />
             Start a run to generate the project workspace.
