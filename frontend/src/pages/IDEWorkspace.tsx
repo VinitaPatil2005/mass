@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import {
   streamOrchestration,
   submitOrchestrationReview,
+  listWorkspaceFiles,
+  readWorkspaceFile,
+  saveWorkspaceFile,
   StreamEvent,
 } from "../services/api";
 import FileTree from "../components/ide/FileTree";
@@ -79,6 +82,8 @@ export default function IDEWorkspace() {
   const [error, setError] = useState<string | null>(null);
   const [bugReport, setBugReport] = useState<Record<string, any> | null>(null);
   const [liveElapsed, setLiveElapsed] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   const lineIdRef = useRef(0);
   const stageStartRef = useRef(0);
@@ -155,8 +160,28 @@ export default function IDEWorkspace() {
 
       setEvents((prev) => [...prev, event]);
       setWaitingNext(null);
+
+      // Sync the explorer with what the agents actually wrote to disk.
+      if (event.thread_id) void refreshWorkspaceFiles(event.thread_id);
     } else if (event.status === "waiting_for_review") {
       setWaitingNext(event.next || []);
+    }
+  }
+
+  async function refreshWorkspaceFiles(taskId: string) {
+    if (!taskId) return;
+    setRefreshing(true);
+    try {
+      const paths = await listWorkspaceFiles(taskId);
+      setFiles((prev) => {
+        const next = { ...prev };
+        for (const path of paths) if (!(path in next)) next[path] = "";
+        return next;
+      });
+    } catch {
+      // Workspace may not exist yet (no files written in this run).
+    } finally {
+      setRefreshing(false);
     }
   }
 
@@ -204,17 +229,41 @@ export default function IDEWorkspace() {
     }
   }
 
-  function selectFile(path: string) {
+  async function selectFile(path: string) {
     setSelectedFile(path);
-    setEditedContent(files[path] ?? "");
+    const cached = files[path] ?? "";
+    setEditedContent(cached);
     setDirty(false);
+    if (!cached && threadId) {
+      try {
+        const content = await readWorkspaceFile(threadId, path);
+        setFiles((prev) => ({ ...prev, [path]: content }));
+        setEditedContent(content);
+      } catch (err: any) {
+        pushTerminal("error", `failed to read ${path}: ${err.message || err}`);
+      }
+    }
   }
 
-  function saveFile() {
+  async function saveFile() {
     if (!selectedFile) return;
-    setFiles((prev) => ({ ...prev, [selectedFile]: editedContent }));
-    setDirty(false);
-    pushTerminal("success", `saved ${selectedFile} (local)`);
+    if (!threadId) {
+      setFiles((prev) => ({ ...prev, [selectedFile]: editedContent }));
+      setDirty(false);
+      pushTerminal("success", `saved ${selectedFile} (local — no workspace yet)`);
+      return;
+    }
+    setSaving(true);
+    try {
+      await saveWorkspaceFile(threadId, selectedFile, editedContent);
+      setFiles((prev) => ({ ...prev, [selectedFile]: editedContent }));
+      setDirty(false);
+      pushTerminal("success", `saved ${selectedFile}`);
+    } catch (err: any) {
+      pushTerminal("error", `save failed for ${selectedFile}: ${err.message || err}`);
+    } finally {
+      setSaving(false);
+    }
   }
 
   const completedAgents = new Set(
@@ -241,7 +290,13 @@ export default function IDEWorkspace() {
         {/* Left: explorer + run prompt */}
         <div className="flex flex-col gap-3 min-h-0">
           <div className="flex-1 min-h-0">
-            <FileTree files={Object.keys(files).sort()} selected={selectedFile} onSelect={selectFile} />
+            <FileTree
+              files={Object.keys(files).sort()}
+              selected={selectedFile}
+              onSelect={selectFile}
+              onRefresh={threadId ? () => refreshWorkspaceFiles(threadId) : undefined}
+              refreshing={refreshing}
+            />
           </div>
           <form onSubmit={submit} className="ide-panel p-3 space-y-2 shrink-0">
             <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
@@ -278,6 +333,7 @@ export default function IDEWorkspace() {
             path={selectedFile}
             content={editedContent}
             dirty={dirty}
+            saving={saving}
             onChange={(value) => {
               setEditedContent(value);
               setDirty(true);
