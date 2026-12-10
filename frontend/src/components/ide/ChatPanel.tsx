@@ -23,6 +23,9 @@ interface ChatPanelProps {
   setFeedback: (value: string) => void;
   onReview: (approved: boolean) => void;
   threadId: string;
+  prompt: string;
+  setPrompt: (value: string) => void;
+  onSubmit: () => void;
 }
 
 export default function ChatPanel({
@@ -38,6 +41,9 @@ export default function ChatPanel({
   setFeedback,
   onReview,
   threadId,
+  prompt,
+  setPrompt,
+  onSubmit,
 }: ChatPanelProps) {
   const waiting = Boolean(waitingNext && waitingNext.length > 0);
   const status = isStreaming ? "running" : waiting ? "review" : "idle";
@@ -201,6 +207,49 @@ export default function ChatPanel({
           </div>
         </div>
       )}
+
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!isStreaming && prompt.trim()) onSubmit();
+        }}
+        className="border-t border-line bg-surface p-3 space-y-2 shrink-0"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-muted">
+            New run
+          </span>
+          <span className="text-[10px] text-muted">Enter to send · Shift+Enter for newline</span>
+        </div>
+        <textarea
+          value={prompt}
+          onChange={(event) => setPrompt(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.shiftKey) {
+              event.preventDefault();
+              if (!isStreaming && prompt.trim()) onSubmit();
+            }
+          }}
+          rows={3}
+          disabled={isStreaming}
+          placeholder="Describe the project to build…"
+          className="ide-input text-xs resize-none"
+        />
+        <button
+          type="submit"
+          disabled={isStreaming || !prompt.trim()}
+          className="w-full text-xs px-3 py-2 rounded-lg bg-accent hover:bg-accenthover text-white font-semibold transition disabled:opacity-40 flex items-center justify-center gap-2"
+        >
+          {isStreaming ? (
+            <>
+              <span className="w-3 h-3 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+              Agents working ({liveElapsed.toFixed(1)}s)
+            </>
+          ) : (
+            "▶ Generate Project"
+          )}
+        </button>
+      </form>
     </div>
   );
 }

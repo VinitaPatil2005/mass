@@ -7,21 +7,22 @@ const nav = [
 
 export default function Layout({ children }: { children: React.ReactNode }) {
   const loc = useLocation();
+  const isIde = loc.pathname.startsWith("/create");
   return (
-    <div className="min-h-screen bg-base text-ink flex flex-col">
-      <header className="sticky top-0 z-20 bg-surface/95 backdrop-blur border-b border-line">
-        <div className="max-w-[1900px] mx-auto px-4 py-2.5 flex items-center justify-between gap-4">
+    <div className="h-dvh bg-base text-ink flex flex-col overflow-hidden">
+      <header className="shrink-0 z-20 bg-surface border-b border-line">
+        <div className="w-full px-3 py-1 flex items-center justify-between gap-3">
           <Link to="/" className="flex items-center">
             <img src="/mass-logo-white.png" alt="MASS" className="h-7 sm:h-8 w-auto" />
           </Link>
-          <nav className="flex gap-1.5">
+          <nav className="flex gap-1">
             {nav.map((n) => {
               const active = loc.pathname === n.path;
               return (
                 <Link
                   key={n.path}
                   to={n.path}
-                  className={`px-3 py-1.5 rounded-lg text-sm transition border ${
+                  className={`px-2.5 py-1 rounded-lg text-sm whitespace-nowrap transition border ${
                     active
                       ? "bg-accent/10 text-accent border-accent/30"
                       : "text-secondary hover:text-ink hover:bg-elevated border-transparent"
@@ -35,13 +36,21 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           <a
             href="http://localhost:8005/docs"
             target="_blank"
-            className="text-xs text-muted hover:text-accent transition"
+            className="hidden sm:inline text-xs text-muted hover:text-accent transition"
           >
             API Docs →
           </a>
         </div>
       </header>
-      <main className="flex-1 max-w-[1900px] w-full mx-auto px-4 py-4">{children}</main>
+      <main
+        className={
+          isIde
+            ? "flex-1 min-h-0 overflow-hidden px-2 py-2"
+            : "flex-1 min-h-0 overflow-y-auto w-full max-w-[1900px] mx-auto px-4 py-4"
+        }
+      >
+        {children}
+      </main>
     </div>
   );
 }

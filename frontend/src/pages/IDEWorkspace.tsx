@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import {
   streamOrchestration,
   submitOrchestrationReview,
@@ -11,6 +11,7 @@ import FileTree from "../components/ide/FileTree";
 import CodeEditor from "../components/ide/CodeEditor";
 import TerminalPanel, { TerminalLine } from "../components/ide/TerminalPanel";
 import ChatPanel, { ChatProgressLog } from "../components/ide/ChatPanel";
+import SplitHandle from "../components/ide/SplitHandle";
 
 const PIPELINE_STAGES = [
   { id: "requirement_analyst", label: "Requirements" },
@@ -24,6 +25,42 @@ const PIPELINE_STAGES = [
 
 const DEFAULT_PROMPT =
   "Build a task management app with auth, task CRUD, assignment, status, search, admin dashboard.";
+
+const LAYOUT_STORAGE_KEY = "mass.ide.layout.v1";
+const HANDLE_SIZE = 8;
+
+const DEFAULT_LAYOUT = { left: 240, right: 360, terminal: 196 };
+const MIN_LEFT = 180;
+const MAX_LEFT = 440;
+const MIN_RIGHT = 280;
+const MAX_RIGHT = 520;
+const MIN_CENTER = 360;
+const MIN_EDITOR = 160;
+const MIN_TERMINAL = 96;
+const MAX_TERMINAL = 420;
+
+interface PaneLayout {
+  left: number;
+  right: number;
+  terminal: number;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(Math.max(value, min), Math.max(min, max));
+}
+
+function readPaneLayout(): PaneLayout {
+  try {
+    const saved = JSON.parse(localStorage.getItem(LAYOUT_STORAGE_KEY) || "{}");
+    return {
+      left: clamp(Number(saved.left) || DEFAULT_LAYOUT.left, MIN_LEFT, MAX_LEFT),
+      right: clamp(Number(saved.right) || DEFAULT_LAYOUT.right, MIN_RIGHT, MAX_RIGHT),
+      terminal: clamp(Number(saved.terminal) || DEFAULT_LAYOUT.terminal, MIN_TERMINAL, MAX_TERMINAL),
+    };
+  } catch {
+    return { ...DEFAULT_LAYOUT };
+  }
+}
 
 function tailLines(text: string, max: number): string {
   const lines = text.split("\n");
@@ -85,6 +122,10 @@ export default function IDEWorkspace() {
   const [saving, setSaving] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
+  const [paneLayout, setPaneLayout] = useState<PaneLayout>(readPaneLayout);
+  const layoutRef = useRef<HTMLDivElement>(null);
+  const middleRef = useRef<HTMLDivElement>(null);
+
   const lineIdRef = useRef(0);
   const stageStartRef = useRef(0);
 
@@ -97,6 +138,78 @@ export default function IDEWorkspace() {
     }, 100);
     return () => clearInterval(interval);
   }, [isStreaming]);
+
+  useEffect(() => {
+    const timeout = window.setTimeout(() => {
+      try {
+        localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(paneLayout));
+      } catch {
+        /* storage unavailable */
+      }
+    }, 250);
+    return () => window.clearTimeout(timeout);
+  }, [paneLayout]);
+
+  useEffect(() => {
+    function clampToViewport() {
+      const total = layoutRef.current?.clientWidth ?? 0;
+      if (total < 1024) return;
+      setPaneLayout((prev) => {
+        const nextLeft = clamp(
+          prev.left,
+          MIN_LEFT,
+          Math.min(MAX_LEFT, total - prev.right - MIN_CENTER - HANDLE_SIZE * 2)
+        );
+        const nextRight = clamp(
+          prev.right,
+          MIN_RIGHT,
+          Math.min(MAX_RIGHT, total - prev.left - MIN_CENTER - HANDLE_SIZE * 2)
+        );
+        if (nextLeft === prev.left && nextRight === prev.right) return prev;
+        return { ...prev, left: nextLeft, right: nextRight };
+      });
+    }
+
+    clampToViewport();
+    window.addEventListener("resize", clampToViewport);
+    return () => window.removeEventListener("resize", clampToViewport);
+  }, []);
+
+  function resizeExplorer(delta: number) {
+    const total = layoutRef.current?.clientWidth ?? 0;
+    setPaneLayout((prev) => ({
+      ...prev,
+      left: clamp(
+        prev.left + delta,
+        MIN_LEFT,
+        Math.min(MAX_LEFT, total - prev.right - MIN_CENTER - HANDLE_SIZE * 2)
+      ),
+    }));
+  }
+
+  function resizeChat(delta: number) {
+    const total = layoutRef.current?.clientWidth ?? 0;
+    setPaneLayout((prev) => ({
+      ...prev,
+      right: clamp(
+        prev.right - delta,
+        MIN_RIGHT,
+        Math.min(MAX_RIGHT, total - prev.left - MIN_CENTER - HANDLE_SIZE * 2)
+      ),
+    }));
+  }
+
+  function resizeTerminal(delta: number) {
+    const total = middleRef.current?.clientHeight ?? 0;
+    setPaneLayout((prev) => ({
+      ...prev,
+      terminal: clamp(
+        prev.terminal - delta,
+        MIN_TERMINAL,
+        Math.min(MAX_TERMINAL, total - MIN_EDITOR - HANDLE_SIZE)
+      ),
+    }));
+  }
 
   function pushTerminal(kind: TerminalLine["kind"], text: string) {
     if (!text) return;
@@ -185,8 +298,7 @@ export default function IDEWorkspace() {
     }
   }
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
+  async function submit() {
     if (!prompt.trim() || isStreaming) return;
     setError(null);
     setEvents([]);
@@ -271,88 +383,87 @@ export default function IDEWorkspace() {
   );
 
   return (
-    <div className="space-y-3">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-lg font-bold text-ink">IDE Workspace</h1>
-          <p className="text-[11px] text-muted">
-            Multi-agent pipeline · files, terminal, and MASS chat in one view
-          </p>
+    <div className="h-full flex flex-col gap-2 min-h-0">
+      {error && (
+        <div className="shrink-0 text-xs text-danger bg-danger/10 border border-danger/30 px-3 py-1.5 rounded-lg">
+          {error}
         </div>
-        {error && (
-          <div className="text-xs text-danger bg-danger/10 border border-danger/30 px-3 py-1.5 rounded-lg">
-            {error}
-          </div>
-        )}
-      </div>
+      )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-[240px_minmax(0,1fr)_360px] gap-3 h-[calc(100vh-190px)] min-h-[600px]">
-        {/* Left: explorer + run prompt */}
-        <div className="flex flex-col gap-3 min-h-0">
-          <div className="flex-1 min-h-0">
-            <FileTree
-              files={Object.keys(files).sort()}
-              selected={selectedFile}
-              onSelect={selectFile}
-              onRefresh={threadId ? () => refreshWorkspaceFiles(threadId) : undefined}
-              refreshing={refreshing}
-            />
-          </div>
-          <form onSubmit={submit} className="ide-panel p-3 space-y-2 shrink-0">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-muted">
-              New run
-            </div>
-            <textarea
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              rows={4}
-              disabled={isStreaming}
-              className="ide-input text-xs resize-none"
-              placeholder="Describe the project to build…"
-            />
-            <button
-              type="submit"
-              disabled={isStreaming || !prompt.trim()}
-              className="w-full text-xs px-3 py-2 rounded-lg bg-accent hover:bg-accenthover text-white font-semibold transition disabled:opacity-40 flex items-center justify-center gap-2"
-            >
-              {isStreaming ? (
-                <>
-                  <span className="w-3 h-3 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  Agents working ({liveElapsed.toFixed(1)}s)
-                </>
-              ) : (
-                "▶ Generate Project"
-              )}
-            </button>
-          </form>
+      <div
+        ref={layoutRef}
+        style={
+          {
+            "--left-pane": `${paneLayout.left}px`,
+            "--right-pane": `${paneLayout.right}px`,
+          } as CSSProperties
+        }
+        className="flex-1 min-h-0 flex flex-col lg:flex-row gap-2 lg:gap-0 overflow-y-auto lg:overflow-hidden"
+      >
+        {/* Left: explorer */}
+        <div className="w-full lg:w-[var(--left-pane)] lg:shrink-0 min-h-[360px] lg:min-h-0">
+          <FileTree
+            files={Object.keys(files).sort()}
+            selected={selectedFile}
+            onSelect={selectFile}
+            onRefresh={threadId ? () => refreshWorkspaceFiles(threadId) : undefined}
+            refreshing={refreshing}
+          />
         </div>
+
+        <SplitHandle
+          orientation="vertical"
+          label="Resize explorer"
+          onResize={resizeExplorer}
+          onReset={() => setPaneLayout((prev) => ({ ...prev, left: DEFAULT_LAYOUT.left }))}
+        />
 
         {/* Middle: editor + terminal */}
-        <div className="grid grid-rows-[minmax(0,3fr)_minmax(0,1.2fr)] gap-3 min-h-0">
-          <CodeEditor
-            path={selectedFile}
-            content={editedContent}
-            dirty={dirty}
-            saving={saving}
-            onChange={(value) => {
-              setEditedContent(value);
-              setDirty(true);
-            }}
-            onSave={saveFile}
-            onReset={() => {
-              setEditedContent(selectedFile ? files[selectedFile] ?? "" : "");
-              setDirty(false);
-            }}
+        <div
+          ref={middleRef}
+          className="w-full lg:flex-1 lg:min-w-0 flex flex-col gap-2 lg:gap-0 min-h-[560px] lg:min-h-0"
+        >
+          <div className="flex-1 min-h-0">
+            <CodeEditor
+              path={selectedFile}
+              content={editedContent}
+              dirty={dirty}
+              saving={saving}
+              onChange={(value) => {
+                setEditedContent(value);
+                setDirty(true);
+              }}
+              onSave={saveFile}
+              onReset={() => {
+                setEditedContent(selectedFile ? files[selectedFile] ?? "" : "");
+                setDirty(false);
+              }}
+            />
+          </div>
+          <SplitHandle
+            orientation="horizontal"
+            label="Resize editor and terminal"
+            onResize={resizeTerminal}
+            onReset={() => setPaneLayout((prev) => ({ ...prev, terminal: DEFAULT_LAYOUT.terminal }))}
           />
-          <TerminalPanel
-            lines={terminalLines}
-            onClear={() => setTerminalLines([])}
-            running={isStreaming}
-          />
+          <div className="shrink-0 min-h-[96px]" style={{ height: paneLayout.terminal }}>
+            <TerminalPanel
+              lines={terminalLines}
+              onClear={() => setTerminalLines([])}
+              running={isStreaming}
+            />
+          </div>
         </div>
 
+        <SplitHandle
+          orientation="vertical"
+          label="Resize chat panel"
+          onResize={resizeChat}
+          onReset={() => setPaneLayout((prev) => ({ ...prev, right: DEFAULT_LAYOUT.right }))}
+        />
+
         {/* Right: MASS chat */}
-        <div className="min-h-0">
+        <div className="w-full lg:w-[var(--right-pane)] lg:shrink-0 min-h-[480px] lg:min-h-0">
           <ChatPanel
             stages={PIPELINE_STAGES}
             completedAgents={completedAgents}
@@ -366,6 +477,9 @@ export default function IDEWorkspace() {
             setFeedback={setFeedback}
             onReview={handleReview}
             threadId={threadId}
+            prompt={prompt}
+            setPrompt={setPrompt}
+            onSubmit={submit}
           />
         </div>
       </div>
