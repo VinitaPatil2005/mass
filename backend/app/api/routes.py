@@ -140,6 +140,13 @@ async def _stream_graph(input_state: Optional[Dict[str, Any]], thread_id: str):
             if node_name == "__interrupt__":
                 continue
             yield f"data: {json.dumps({'thread_id': thread_id, 'agent': node_name, 'status': 'log', 'message': f'[{node_name}] Completed'})}\n\n"
+            if node_name == "tester" and isinstance(node_output, dict):
+                exec_res = node_output.get("execution_result") or {}
+                if exec_res.get("exit_code", 0) != 0:
+                    err_snippet = (exec_res.get("stdout") or exec_res.get("stderr") or "").strip()[-300:]
+                    yield f"data: {json.dumps({'thread_id': thread_id, 'agent': 'tester', 'status': 'progress', 'step': 'Pytest failed — backtracking to backend_developer to fix', 'detail': err_snippet})}\n\n"
+                else:
+                    yield f"data: {json.dumps({'thread_id': thread_id, 'agent': 'tester', 'status': 'progress', 'step': 'All pytest cases passed', 'detail': None})}\n\n"
             data = {
                 "thread_id": thread_id,
                 "agent": node_name,

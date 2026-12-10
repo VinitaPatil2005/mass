@@ -97,6 +97,11 @@ def _build_prompt(state: AgentState) -> str:
             "TEST FAILURE REPORT (fix these files, then the tests are re-run):\n"
             f"{json.dumps(state['bug_report'], indent=2)}"
         )
+    else:
+        exec_result = state.get("execution_result") or {}
+        if exec_result.get("exit_code") not in (None, 0):
+            err_out = (exec_result.get("stdout") or "") + "\n" + (exec_result.get("stderr") or "")
+            parts.append(f"Previous Pytest Failure (FIX THIS):\n{err_out.strip()[:1200]}")
     parts.append("Generate the backend architecture and core code files in valid JSON.")
     return "\n\n".join(parts)
 
