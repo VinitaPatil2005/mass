@@ -12,7 +12,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       <header className="sticky top-0 z-20 bg-surface/95 backdrop-blur border-b border-line">
         <div className="max-w-[1900px] mx-auto px-4 py-2.5 flex items-center justify-between gap-4">
           <Link to="/" className="flex items-center">
-            <img src="/mass-logo.png" alt="MASS" className="h-16 w-auto" />
+            <img src="/mass-logo-white.png" alt="MASS" className="h-7 sm:h-8 w-auto" />
           </Link>
           <nav className="flex gap-1.5">
             {nav.map((n) => {
