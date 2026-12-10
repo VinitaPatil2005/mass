@@ -6,8 +6,14 @@ from pydantic import BaseModel, Field, ValidationError
 
 from app.core.ollama_client import ollama_client
 from app.graph.state import AgentState
+from app.services.tool_executor import tool_result_summary
+from app.services.workspace import get_workspace
+from app.tools.terminal import run_command
 
 logger = logging.getLogger(__name__)
+
+STATIC_ANALYSIS_TIMEOUT = 60
+STATIC_COMMANDS = ("ruff check . --output-format=concise", "bandit -r . -q -f json")
 
 
 class VulnerabilitySpec(BaseModel):
@@ -84,11 +90,37 @@ def _build_prompt(state: AgentState) -> str:
     return "\n\n".join(parts)
 
 
+async def _run_static_analysis(task_id: str) -> tuple[str, List[Dict[str, Any]]]:
+    """Runs read-only analyzers over the workspace; returns prompt context + tool log."""
+    workspace = get_workspace(task_id)
+    if not any(p.suffix == ".py" for p in workspace.rglob("*") if p.is_file()):
+        return "", []
+
+    context_parts: List[str] = []
+    tool_log: List[Dict[str, Any]] = []
+    for command in STATIC_COMMANDS:
+        result = await run_command(
+            task_id, command, timeout=STATIC_ANALYSIS_TIMEOUT, agent="security_auditor"
+        )
+        tool_log.append(tool_result_summary(result))
+        output = (result.stdout or "").strip()
+        if output:
+            context_parts.append(f"$ {command}\n{output[:2500]}")
+    return "\n\n".join(context_parts), tool_log
+
+
 async def security_auditor_node(
     state: AgentState, config: Optional[RunnableConfig] = None
 ) -> AgentState:
     """LangGraph node that audits backend code, endpoints, and schema for security risks."""
+    task_id = state.get("task_id") or "default"
+    static_context, tool_log = await _run_static_analysis(task_id)
     prompt = _build_prompt(state)
+    if static_context:
+        prompt += (
+            "\n\nDeterministic static analysis findings (ruff/bandit). "
+            "Ground your audit in these real results:\n" + static_context
+        )
 
     try:
         raw_response = await ollama_client.generate_json(
@@ -111,14 +143,13 @@ async def security_auditor_node(
             ).model_dump()
 
         return {
-            **state,
             "security_report": audit_data,
+            "tool_results": tool_log,
         }
 
     except Exception as e:
         logger.error("Security auditor node failed: %s", e)
         return {
-            **state,
             "security_report": None,
-            "error_logs": [*state.get("error_logs", []), f"[Security Auditor Error]: {str(e)}"],
+            "error_logs": [f"[Security Auditor Error]: {str(e)}"],
         }

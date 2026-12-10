@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import time
 from typing import Any, Dict, List, Optional
 from langchain_core.runnables import RunnableConfig
@@ -8,8 +9,13 @@ from pydantic import BaseModel, Field, ValidationError
 
 from app.core.ollama_client import ollama_client
 from app.graph.state import AgentState
+from app.services.tool_executor import execute_tool, tool_result_summary
+from app.services.workspace import commit_entry, commit_workspace, get_workspace
+from app.tools.schemas import ToolCall
 
 logger = logging.getLogger(__name__)
+
+AGENT_NAME = "database_designer"
 
 
 class ColumnSpec(BaseModel):
@@ -125,6 +131,44 @@ def _build_prompt(state: AgentState) -> str:
     return "\n\n".join(parts)
 
 
+def _strip_fences(code: str) -> str:
+    code = re.sub(r"^```[\w+-]*\s*\n?", "", code.strip())
+    code = re.sub(r"\n?```\s*$", "", code.strip())
+    return code
+
+
+async def _persist_schema_artifacts(
+    task_id: str, schema_data: Dict[str, Any]
+) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[str]]:
+    """Writes the SQL DDL and the schema JSON into the task workspace."""
+    generated: List[Dict[str, Any]] = []
+    tool_log: List[Dict[str, Any]] = []
+    errors: List[str] = []
+
+    artifacts = []
+    ddl = _strip_fences(schema_data.get("sql_ddl") or "")
+    if ddl:
+        artifacts.append(("database/schema.sql", ddl))
+    artifacts.append(("database/schema.json", json.dumps(schema_data, indent=2)))
+
+    for path, content in artifacts:
+        result = await execute_tool(
+            ToolCall(
+                agent=AGENT_NAME,
+                tool="write_file",
+                task_id=task_id,
+                args={"path": path, "content": content, "overwrite": True},
+            )
+        )
+        tool_log.append(tool_result_summary(result))
+        if result.ok:
+            generated.append({"path": path, "chars": len(content)})
+        else:
+            errors.append(f"[Database Designer]: failed to write {path}: {result.error}")
+
+    return generated, tool_log, errors
+
+
 async def database_designer_node(
     state: AgentState, config: Optional[RunnableConfig] = None
 ) -> AgentState:
@@ -169,14 +213,25 @@ async def database_designer_node(
         table_count = len(schema_data.get("tables", []))
         rel_count = len(schema_data.get("relationships", []))
 
+        task_id = state.get("task_id") or "default"
+        generated, tool_log, write_errors = await _persist_schema_artifacts(task_id, schema_data)
+        commit_hash = await commit_workspace(task_id, "Generate database schema artifacts")
+        if commit_hash:
+            tool_log.append(commit_entry(commit_hash))
+
         _emit_progress(
             "Database schema & DDL ready",
             f"Designed {table_count} normalized tables and {rel_count} relationships in {elapsed}s",
         )
-        return {
-            **state,
+        update: Dict[str, Any] = {
             "database_schema": schema_data,
+            "workspace_path": str(get_workspace(task_id)),
+            "generated_files": generated,
+            "tool_results": tool_log,
         }
+        if write_errors:
+            update["error_logs"] = write_errors
+        return update
 
     except Exception as e:
         elapsed = round(time.perf_counter() - start_time, 1)

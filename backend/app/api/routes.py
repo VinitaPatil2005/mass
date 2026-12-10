@@ -1,5 +1,6 @@
 import json
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
@@ -8,8 +9,55 @@ from app.graph.orchestrator import mass_orchestrator
 from app.agents.backend_developer import backend_developer_node
 from app.agents.tester import tester_node
 from app.agents.documentation import documentation_node
+from app.services.workspace import (
+    list_workspaces,
+    read_workspace_meta,
+    update_workspace_meta,
+    workspace_root,
+)
+from app.tools.filesystem import list_files as fs_list_files
+from app.tools.filesystem import read_file as fs_read_file
+from app.tools.filesystem import write_file as fs_write_file
 
 router = APIRouter()
+
+# Threads alive in this server process: thread_id -> "running" | "waiting_for_review".
+# The checkpointer is in-memory, so this map resets with the server.
+_ACTIVE_THREADS: Dict[str, str] = {}
+
+# Replayable SSE frames per thread, so a browser refresh can restore the IDE
+# progress view. Mirrors the lifetime of the in-memory checkpointer.
+_THREAD_EVENTS: Dict[str, list] = {}
+_MAX_THREAD_EVENTS = 500
+
+# Agents, in pipeline order, and the state key each one fills in.
+_AGENT_STATE_KEYS = [
+    ("requirement_analyst", "requirements"),
+    ("uiux_designer", "ui_ux_spec"),
+    ("database_designer", "database_schema"),
+    ("backend_developer", "backend_code"),
+    ("tester", "test_suite"),
+    ("security_auditor", "security_report"),
+    ("documentation", "documentation"),
+]
+
+
+def _frame(thread_id: str, payload: Dict[str, Any]) -> str:
+    """Serialize one SSE frame and keep it for replay after a reload."""
+    payload.setdefault("ts", datetime.now(timezone.utc).astimezone().strftime("%H:%M:%S"))
+    history = _THREAD_EVENTS.setdefault(thread_id, [])
+    history.append(payload)
+    if len(history) > _MAX_THREAD_EVENTS:
+        del history[: len(history) - _MAX_THREAD_EVENTS]
+    return f"data: {json.dumps(payload)}\n\n"
+
+
+def _start_workspace_meta(task_id: str, prompt: str) -> None:
+    meta = read_workspace_meta(task_id)
+    fields: Dict[str, Any] = {"prompt": prompt, "status": "running"}
+    if not meta.get("created_at"):
+        fields["created_at"] = datetime.now(timezone.utc).isoformat()
+    update_workspace_meta(task_id, **fields)
 
 
 class ExecutionRequest(BaseModel):
@@ -49,13 +97,32 @@ class DocumentationTestRequest(BaseModel):
 
 AGENT_PAYLOAD_KEYS = {
     "requirement_analyst": ["requirements"],
-    "uiux_designer": ["ui_ux_spec"],
-    "database_designer": ["database_schema"],
-    "backend_developer": ["backend_code", "generated_code"],
-    "tester": ["test_suite", "execution_result"],
-    "security_auditor": ["security_report"],
-    "documentation": ["documentation", "is_complete"],
+    "uiux_designer": ["ui_ux_spec", "generated_files", "tool_results"],
+    "database_designer": ["database_schema", "generated_files", "tool_results"],
+    "backend_developer": ["backend_code", "generated_code", "generated_files", "tool_results"],
+    "tester": ["test_suite", "execution_result", "bug_report", "tool_results"],
+    "security_auditor": ["security_report", "tool_results"],
+    "documentation": ["documentation", "is_complete", "generated_files", "tool_results"],
 }
+
+
+def _tool_event(thread_id: str, node_name: str, entry: Dict[str, Any]) -> str:
+    """SSE frame describing one tool invocation (file write, command run, ...)."""
+    detail = entry.get("error") or entry.get("warning") or ""
+    if not detail and entry.get("entries"):
+        detail = "; ".join(str(e) for e in entry["entries"][:5])
+    if not detail and entry.get("diff"):
+        detail = entry["diff"][:500]
+    event = {
+        "thread_id": thread_id,
+        "agent": node_name,
+        "status": "tool",
+        "tool": entry.get("tool"),
+        "ok": bool(entry.get("ok")),
+        "exit_code": entry.get("exit_code"),
+        "detail": detail,
+    }
+    return _frame(thread_id, event)
 
 
 def _extract_payload(node_name: str, node_output: Dict[str, Any]) -> Dict[str, Any]:
@@ -98,6 +165,8 @@ async def _stream_graph(input_state: Optional[Dict[str, Any]], thread_id: str):
 @router.post("/api/orchestrate/stream")
 async def stream_orchestration(request: ExecutionRequest):
     thread_id = request.thread_id or str(uuid.uuid4())
+    _ACTIVE_THREADS[thread_id] = "running"
+    _start_workspace_meta(thread_id, request.user_prompt)
     initial_state = {
         "task_id": thread_id,
         "user_prompt": request.user_prompt,
@@ -179,34 +248,124 @@ async def test_documentation_agent(request: DocumentationTestRequest):
 
 async def _stream_graph(input_state: Optional[Dict[str, Any]], thread_id: str):
     config = {"configurable": {"thread_id": thread_id}}
+    _ACTIVE_THREADS[thread_id] = "running"
+    update_workspace_meta(thread_id, status="running")
 
-    async for mode, chunk in mass_orchestrator.astream(
-        input_state,
-        config=config,
-        stream_mode=["updates", "custom"],
-    ):
-        if mode == "custom" and isinstance(chunk, dict):
-            progress_event = {
-                "thread_id": thread_id,
-                "agent": chunk.get("agent", "system"),
-                "status": "progress",
-                "step": chunk.get("step", "Processing..."),
-                "detail": chunk.get("detail", ""),
-            }
-            yield f"data: {json.dumps(progress_event)}\n\n"
-
-        elif mode == "updates" and isinstance(chunk, dict):
-            for node_name, node_output in chunk.items():
-                if node_name == "__interrupt__":
-                    continue
-                data = {
+    try:
+        async for mode, chunk in mass_orchestrator.astream(
+            input_state,
+            config=config,
+            stream_mode=["updates", "custom"],
+        ):
+            if mode == "custom" and isinstance(chunk, dict):
+                progress_event = {
                     "thread_id": thread_id,
-                    "agent": node_name,
-                    "status": "completed",
-                    "data": _extract_payload(node_name, node_output),
+                    "agent": chunk.get("agent", "system"),
+                    "status": "progress",
+                    "step": chunk.get("step", "Processing..."),
+                    "detail": chunk.get("detail", ""),
                 }
-                yield f"data: {json.dumps(data)}\n\n"
+                yield _frame(thread_id, progress_event)
+
+            elif mode == "updates" and isinstance(chunk, dict):
+                for node_name, node_output in chunk.items():
+                    if node_name == "__interrupt__":
+                        continue
+                    if isinstance(node_output, dict):
+                        for entry in node_output.get("tool_results") or []:
+                            if isinstance(entry, dict):
+                                yield _tool_event(thread_id, node_name, entry)
+                    data = {
+                        "thread_id": thread_id,
+                        "agent": node_name,
+                        "status": "completed",
+                        "data": _extract_payload(node_name, node_output),
+                    }
+                    yield _frame(thread_id, data)
+    finally:
+        # Record whether the graph paused at a human gate or finished, so the
+        # dashboard can tell ongoing projects from completed ones.
+        status = "completed"
+        try:
+            if mass_orchestrator.get_state(config).next:
+                status = "waiting_for_review"
+        except Exception:
+            pass
+        if status == "completed":
+            _ACTIVE_THREADS.pop(thread_id, None)
+        else:
+            _ACTIVE_THREADS[thread_id] = status
+        update_workspace_meta(thread_id, status=status)
 
     snapshot = mass_orchestrator.get_state(config)
     if snapshot.next:
-        yield f"data: {json.dumps({'thread_id': thread_id, 'status': 'waiting_for_review', 'next': list(snapshot.next)})}\n\n"
+        yield _frame(
+            thread_id,
+            {"thread_id": thread_id, "status": "waiting_for_review", "next": list(snapshot.next)},
+        )
+
+
+@router.get("/api/orchestrate/state/{thread_id}")
+async def orchestration_state(thread_id: str):
+    """Graph snapshot plus replayable events, used to restore the IDE after reload."""
+    config = {"configurable": {"thread_id": thread_id}}
+    snapshot = mass_orchestrator.get_state(config)
+    values = getattr(snapshot, "values", None) or {}
+    next_nodes = list(getattr(snapshot, "next", None) or ())
+    active = _ACTIVE_THREADS.get(thread_id)
+    completed = [agent for agent, key in _AGENT_STATE_KEYS if values.get(key)]
+    return {
+        "thread_id": thread_id,
+        "exists": bool(values),
+        "active": bool(active),
+        "status": active or ("waiting_for_review" if next_nodes else "idle"),
+        "next": next_nodes,
+        "prompt": values.get("user_prompt"),
+        "is_complete": values.get("is_complete"),
+        "completed_agents": completed,
+        "events": _THREAD_EVENTS.get(thread_id, []),
+    }
+
+
+# --- Workspace file API (used by the IDE frontend to browse/edit generated files) ---
+
+
+class WorkspaceFileWrite(BaseModel):
+    path: str
+    content: str
+
+
+@router.get("/api/workspace/projects")
+async def workspace_projects():
+    """Every generated project on disk, newest first, for the dashboard."""
+    projects = list_workspaces()
+    for project in projects:
+        active_status = _ACTIVE_THREADS.get(project["task_id"])
+        project["active"] = bool(active_status)
+        if active_status:
+            project["status"] = active_status
+    return {"projects": projects, "workspace_root": str(workspace_root())}
+
+
+@router.get("/api/workspace/{task_id}/files")
+async def workspace_files(task_id: str):
+    result = fs_list_files(task_id)
+    if not result.ok:
+        raise HTTPException(status_code=400, detail=result.error)
+    return {"task_id": task_id, "files": result.entries}
+
+
+@router.get("/api/workspace/{task_id}/file")
+async def workspace_read_file(task_id: str, path: str):
+    result = fs_read_file(task_id, path)
+    if not result.ok:
+        raise HTTPException(status_code=404, detail=result.error)
+    return {"task_id": task_id, "path": path, "content": result.stdout}
+
+
+@router.put("/api/workspace/{task_id}/file")
+async def workspace_write_file(task_id: str, payload: WorkspaceFileWrite):
+    result = fs_write_file(task_id, payload.path, payload.content, overwrite=True)
+    if not result.ok:
+        raise HTTPException(status_code=400, detail=result.error)
+    return {"task_id": task_id, "path": payload.path, "saved": True}

@@ -20,3 +20,8 @@ class AgentState(TypedDict):
     debug_attempts: int
     error_logs: Annotated[List[str], operator.add]
     is_complete: bool
+    # Agent workspace tools
+    workspace_path: Optional[str]
+    generated_files: Annotated[List[Dict[str, Any]], operator.add]
+    tool_results: Annotated[List[Dict[str, Any]], operator.add]
+    bug_report: Optional[Dict[str, Any]]

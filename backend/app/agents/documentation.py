@@ -5,8 +5,13 @@ from pydantic import BaseModel, Field, ValidationError
 
 from app.core.ollama_client import ollama_client
 from app.graph.state import AgentState
+from app.services.tool_executor import execute_tool, tool_result_summary
+from app.services.workspace import commit_entry, commit_workspace, get_workspace
+from app.tools.schemas import ToolCall
 
 logger = logging.getLogger(__name__)
+
+AGENT_NAME = "documentation"
 
 
 class DocFileSpec(BaseModel):
@@ -95,7 +100,44 @@ async def documentation_node(state: AgentState) -> Dict[str, Any]:
                 system_prompt="You are a Senior Technical Writer. Output only clean Markdown.",
             )
 
-        return {"documentation": doc_data, "is_complete": True}
+        task_id = state.get("task_id") or "default"
+        generated: List[Dict[str, Any]] = []
+        tool_log: List[Dict[str, Any]] = []
+        write_errors: List[str] = []
+        for file_entry in doc_data.get("doc_files", []):
+            path = str(file_entry.get("filename") or "").strip()
+            content = str(file_entry.get("content") or "")
+            if not path:
+                write_errors.append("[Documentation]: doc file has no filename; skipped")
+                continue
+            result = await execute_tool(
+                ToolCall(
+                    agent=AGENT_NAME,
+                    tool="write_file",
+                    task_id=task_id,
+                    args={"path": path, "content": content, "overwrite": True},
+                )
+            )
+            tool_log.append(tool_result_summary(result))
+            if result.ok:
+                generated.append({"path": path, "chars": len(content)})
+            else:
+                write_errors.append(f"[Documentation]: failed to write {path}: {result.error}")
+
+        commit_hash = await commit_workspace(task_id, "Generate project documentation")
+        if commit_hash:
+            tool_log.append(commit_entry(commit_hash))
+
+        update: Dict[str, Any] = {
+            "documentation": doc_data,
+            "is_complete": True,
+            "workspace_path": str(get_workspace(task_id)),
+            "generated_files": generated,
+            "tool_results": tool_log,
+        }
+        if write_errors:
+            update["error_logs"] = write_errors
+        return update
 
     except Exception as e:
         return {

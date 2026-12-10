@@ -1,4 +1,5 @@
 import axios from "axios";
+import type { WorkspaceProjectList } from "../types/api";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "/api";
 
@@ -63,11 +64,39 @@ export async function getProject(id: string) {
 export interface StreamEvent {
   thread_id: string;
   agent?: string;
-  status: "progress" | "completed" | "waiting_for_review";
+  status: "progress" | "completed" | "waiting_for_review" | "tool" | "log";
   step?: string;
   detail?: string;
+  message?: string;
+  tool?: string;
+  ok?: boolean;
+  exit_code?: number | null;
   data?: Record<string, any>;
   next?: string[];
+  ts?: string;
+}
+
+export interface OrchestrationState {
+  thread_id: string;
+  exists: boolean;
+  active: boolean;
+  status: string;
+  next: string[];
+  prompt: string | null;
+  is_complete: boolean | null;
+  completed_agents: string[];
+  events: StreamEvent[];
+}
+
+/** Graph snapshot + replayable events, used to restore the IDE after a reload. */
+export async function getOrchestrationState(threadId: string): Promise<OrchestrationState> {
+  const r = await api.get(`/orchestrate/state/${threadId}`);
+  return {
+    ...r.data,
+    next: r.data.next || [],
+    completed_agents: r.data.completed_agents || [],
+    events: r.data.events || [],
+  };
 }
 
 async function consumeSSEStream(
@@ -137,6 +166,27 @@ export async function submitOrchestrationReview(
   });
 
   await consumeSSEStream(response, onEvent);
+}
+
+// --- Workspace file API (IDE file explorer / editor) ---
+
+export async function listWorkspaceProjects(): Promise<WorkspaceProjectList> {
+  const r = await api.get("/workspace/projects");
+  return { projects: r.data.projects || [], workspace_root: r.data.workspace_root || "" };
+}
+
+export async function listWorkspaceFiles(taskId: string): Promise<string[]> {
+  const r = await api.get(`/workspace/${taskId}/files`);
+  return r.data.files || [];
+}
+
+export async function readWorkspaceFile(taskId: string, path: string): Promise<string> {
+  const r = await api.get(`/workspace/${taskId}/file`, { params: { path } });
+  return r.data.content ?? "";
+}
+
+export async function saveWorkspaceFile(taskId: string, path: string, content: string): Promise<void> {
+  await api.put(`/workspace/${taskId}/file`, { path, content });
 }
 
 export default api;

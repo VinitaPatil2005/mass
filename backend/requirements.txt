@@ -1,4 +1,5 @@
 fastapi==0.115.6
+starlette>=0.40,<0.42  # fastapi 0.115.6 breaks with starlette>=1 (Router on_startup removed)
 uvicorn[standard]==0.34.0
 pydantic==2.10.6
 pydantic-settings==2.7.0
