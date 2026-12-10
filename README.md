@@ -182,7 +182,8 @@ cp .env.example .env  # set DATABASE_URL, SUPABASE_URL, SUPABASE_ANON_KEY
 cd backend
 python3.11 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-uvicorn app.main:app --host 0.0.0.0 --port 8005 --reload
+uvicorn app.main:app --host 0.0.0.0 --port 8005 --reload --reload-exclude "$(pwd)/generated_projects"
+# --reload-exclude keeps agent-written project files from triggering reloads
 # → http://localhost:8005/docs  health: /api/health
 
 # 4. Frontend
