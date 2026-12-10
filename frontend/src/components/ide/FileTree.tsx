@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { fileIconSrc, folderIconSrc } from "./fileIcons";
 
 interface FileTreeProps {
   files: string[];
@@ -30,18 +31,6 @@ function buildTree(files: string[]): TreeNode {
     });
   }
   return root;
-}
-
-function fileColor(name: string): string {
-  const ext = name.split(".").pop()?.toLowerCase() || "";
-  if (["py"].includes(ext)) return "text-success";
-  if (["ts", "tsx", "js", "jsx"].includes(ext)) return "text-accent";
-  if (["json", "yml", "yaml", "toml"].includes(ext)) return "text-warning";
-  if (["sql"].includes(ext)) return "text-violet-400";
-  if (["md"].includes(ext)) return "text-secondary";
-  if (["css"].includes(ext)) return "text-pink-400";
-  if (["html"].includes(ext)) return "text-orange-400";
-  return "text-muted";
 }
 
 function sortedChildren(node: TreeNode): TreeNode[] {
@@ -81,7 +70,8 @@ function TreeRow({
             : "text-muted hover:bg-elevated hover:text-ink"
         }`}
       >
-        <span className={`${fileColor(node.name)} shrink-0`}>◆</span>
+        <span className="w-3 shrink-0" />
+        <img src={fileIconSrc(node.path)} alt="" aria-hidden className="w-4 h-4 shrink-0" />
         <span className="truncate">{node.name}</span>
       </button>
     );
@@ -97,7 +87,8 @@ function TreeRow({
         className="w-full text-left flex items-center gap-1.5 py-[3px] pr-2 text-xs font-medium text-secondary hover:bg-elevated hover:text-ink transition"
       >
         <span className="text-muted w-3 shrink-0">{isOpen ? "▾" : "▸"}</span>
-        <span className="truncate">{node.name}/</span>
+        <img src={folderIconSrc(isOpen)} alt="" aria-hidden className="w-4 h-4 shrink-0" />
+        <span className="truncate">{node.name}</span>
       </button>
       {isOpen &&
         sortedChildren(node).map((child) => (

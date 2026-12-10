@@ -12,7 +12,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     <div className="h-dvh bg-base text-ink flex flex-col overflow-hidden">
       <header className="shrink-0 z-20 bg-surface border-b border-line">
         <div className="w-full px-3 py-1 flex items-center justify-between gap-3">
-          <Link to="/" className="flex items-center p-1">
+          <Link to="/" className="flex items-center p-1.5">
             <img src="/mass-logo-white.png" alt="MASS" className="h-6 sm:h-7 w-auto" />
           </Link>
           <nav className="flex gap-1">

@@ -56,12 +56,7 @@ export default function ChatPanel({
   return (
     <div className="ide-panel h-full">
       <div className="ide-panel-header">
-        <div className="flex items-center gap-2">
-          <span className="w-5 h-5 rounded-md bg-accent flex items-center justify-center text-[10px] font-black text-white">
-            M
-          </span>
-          <span className="text-ink normal-case font-semibold">MASS Chat</span>
-        </div>
+        <span>Chat</span>
         <span
           className={`text-[10px] normal-case flex items-center gap-1.5 ${
             status === "running" ? "text-accent" : status === "review" ? "text-warning" : "text-success"

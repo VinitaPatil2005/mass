@@ -1,4 +1,5 @@
 import { useRef } from "react";
+import { fileIconSrc } from "./fileIcons";
 
 interface CodeEditorProps {
   path: string | null;
@@ -71,6 +72,7 @@ export default function CodeEditor({
     <div className="ide-panel h-full">
       <div className="ide-panel-header">
         <div className="flex items-center gap-2 min-w-0 normal-case">
+          <img src={fileIconSrc(path)} alt="" aria-hidden className="w-4 h-4 shrink-0" />
           <span className="truncate font-mono text-xs text-ink">{path}</span>
           {dirty && <span className="w-2 h-2 rounded-full bg-warning shrink-0" title="Unsaved changes" />}
         </div>

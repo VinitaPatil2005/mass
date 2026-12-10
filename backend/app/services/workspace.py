@@ -8,10 +8,12 @@ symlink escapes are rejected before anything touches the filesystem.
 
 import asyncio
 import json
+import os
 import re
+import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from app.core.config import get_settings
 
@@ -167,3 +169,126 @@ def commit_entry(commit_hash: str) -> Dict[str, Any]:
         "entries": [commit_hash],
         "error": None,
     }
+
+
+# ---------------------------------------------------------------------------
+# Workspace index (powers the dashboard project list)
+# ---------------------------------------------------------------------------
+
+# Internal directories that are not part of the generated project itself.
+_NON_PROJECT_DIRS = {
+    ".git",
+    ".home",
+    ".tmp",
+    "_audit",
+    "_logs",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    "node_modules",
+    ".venv",
+    "venv",
+}
+
+
+def _meta_path(task_id: str) -> Path:
+    if not task_id or not re.match(r"^[A-Za-z0-9._-]+$", task_id):
+        raise WorkspaceError(f"invalid task_id: {task_id!r}")
+    return workspace_root() / f"{task_id}.meta.json"
+
+
+def read_workspace_meta(task_id: str) -> Dict[str, Any]:
+    try:
+        return json.loads(_meta_path(task_id).read_text(encoding="utf-8"))
+    except (WorkspaceError, OSError, json.JSONDecodeError):
+        return {}
+
+
+def update_workspace_meta(task_id: str, **fields: Any) -> None:
+    """Merge ``fields`` into the sidecar metadata file; never raises."""
+    try:
+        meta = read_workspace_meta(task_id)
+        meta.update(fields)
+        meta["task_id"] = task_id
+        meta["updated_at"] = datetime.now(timezone.utc).isoformat()
+        _meta_path(task_id).write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    except (WorkspaceError, OSError):
+        pass
+
+
+def _scan_workspace(ws: Path) -> Dict[str, Any]:
+    file_count = 0
+    size_bytes = 0
+    newest = 0.0
+    for dirpath, dirnames, filenames in os.walk(ws):
+        dirnames[:] = [d for d in dirnames if d not in _NON_PROJECT_DIRS]
+        for name in filenames:
+            path = Path(dirpath) / name
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            file_count += 1
+            size_bytes += stat.st_size
+            newest = max(newest, stat.st_mtime)
+    return {"file_count": file_count, "size_bytes": size_bytes, "newest_mtime": newest}
+
+
+def _latest_commit_subject(ws: Path) -> Optional[str]:
+    """Latest commit message, only when the workspace has its own git repo."""
+    if not (ws / ".git").exists():
+        return None
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(ws), "log", "-1", "--format=%s"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        return proc.stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _project_title(meta: Dict[str, Any], ws: Path) -> str:
+    prompt = str(meta.get("prompt") or "").strip().splitlines()
+    if prompt:
+        title = " ".join(prompt[0].split())
+        return title[:80] + ("…" if len(title) > 80 else "")
+    return _latest_commit_subject(ws) or ws.name
+
+
+def list_workspaces() -> List[Dict[str, Any]]:
+    """Every workspace on disk, newest first, with stats for the dashboard."""
+    root = workspace_root()
+    if not root.exists():
+        return []
+    items: List[Dict[str, Any]] = []
+    for entry in root.iterdir():
+        if not entry.is_dir() or entry.name.startswith("."):
+            continue
+        task_id = entry.name
+        if not re.match(r"^[A-Za-z0-9._-]+$", task_id):
+            continue
+        meta = read_workspace_meta(task_id)
+        stats = _scan_workspace(entry)
+        try:
+            created = entry.stat().st_ctime
+        except OSError:
+            created = 0.0
+        updated = max(stats["newest_mtime"], entry.stat().st_mtime, created)
+        items.append(
+            {
+                "task_id": task_id,
+                "title": _project_title(meta, entry),
+                "prompt": meta.get("prompt"),
+                "status": meta.get("status") or "idle",
+                "file_count": stats["file_count"],
+                "size_bytes": stats["size_bytes"],
+                "created_at": datetime.fromtimestamp(created, timezone.utc).isoformat(),
+                "updated_at": datetime.fromtimestamp(updated, timezone.utc).isoformat(),
+            }
+        )
+    items.sort(key=lambda item: item["updated_at"], reverse=True)
+    return items

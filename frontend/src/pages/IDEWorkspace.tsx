@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   streamOrchestration,
   submitOrchestrationReview,
+  getOrchestrationState,
   listWorkspaceFiles,
   readWorkspaceFile,
   saveWorkspaceFile,
   StreamEvent,
+  OrchestrationState,
 } from "../services/api";
 import FileTree from "../components/ide/FileTree";
 import CodeEditor from "../components/ide/CodeEditor";
@@ -103,7 +106,29 @@ function collectFiles(data: any): Record<string, string> {
   return out;
 }
 
+/** Internal workspace folders the explorer should not show (VS Code hides .git too). */
+const HIDDEN_WORKSPACE_SEGMENTS = new Set([
+  ".git",
+  ".home",
+  ".tmp",
+  "_audit",
+  "_logs",
+  "__pycache__",
+  ".pytest_cache",
+  "node_modules",
+]);
+
+function visibleWorkspacePaths(paths: string[]): string[] {
+  return paths.filter(
+    (path) => !path.split("/").some((segment) => HIDDEN_WORKSPACE_SEGMENTS.has(segment))
+  );
+}
+
 export default function IDEWorkspace() {
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const requestedThread = searchParams.get("thread") || "";
+  const loadedThreadRef = useRef("");
   const [prompt, setPrompt] = useState(DEFAULT_PROMPT);
   const [threadId, setThreadId] = useState("");
   const [events, setEvents] = useState<StreamEvent[]>([]);
@@ -121,6 +146,7 @@ export default function IDEWorkspace() {
   const [liveElapsed, setLiveElapsed] = useState(0);
   const [saving, setSaving] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [restoredAgents, setRestoredAgents] = useState<string[]>([]);
 
   const [paneLayout, setPaneLayout] = useState<PaneLayout>(readPaneLayout);
   const layoutRef = useRef<HTMLDivElement>(null);
@@ -128,6 +154,8 @@ export default function IDEWorkspace() {
 
   const lineIdRef = useRef(0);
   const stageStartRef = useRef(0);
+  const replayedCountRef = useRef(0);
+  const pollTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!isStreaming) return;
@@ -138,6 +166,15 @@ export default function IDEWorkspace() {
     }, 100);
     return () => clearInterval(interval);
   }, [isStreaming]);
+
+  useEffect(() => {
+    if (!requestedThread || loadedThreadRef.current === requestedThread) return;
+    loadedThreadRef.current = requestedThread;
+    setThreadId(requestedThread);
+    void loadWorkspace(requestedThread);
+  }, [requestedThread]);
+
+  useEffect(() => () => stopPolling(), []);
 
   useEffect(() => {
     const timeout = window.setTimeout(() => {
@@ -219,8 +256,12 @@ export default function IDEWorkspace() {
   const now = () =>
     new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
-  function handleStreamEvent(event: StreamEvent) {
-    if (event.thread_id) setThreadId(event.thread_id);
+  function handleStreamEvent(event: StreamEvent, replay = false) {
+    if (!replay && event.thread_id && event.thread_id !== loadedThreadRef.current) {
+      loadedThreadRef.current = event.thread_id;
+      setThreadId(event.thread_id);
+      navigate(`/create?thread=${event.thread_id}`, { replace: true });
+    }
 
     if (event.status === "log" && event.message) {
       pushTerminal("log", event.message);
@@ -241,7 +282,7 @@ export default function IDEWorkspace() {
           detail: event.detail,
           kind: "tool",
           ok: event.ok,
-          timestamp: now(),
+          timestamp: event.ts || now(),
         },
       ]);
     } else if (event.status === "progress") {
@@ -251,7 +292,7 @@ export default function IDEWorkspace() {
           agent: event.agent || "agent",
           step: event.step || "Working…",
           detail: event.detail,
-          timestamp: now(),
+          timestamp: event.ts || now(),
         },
       ]);
     } else if (event.status === "completed") {
@@ -275,17 +316,47 @@ export default function IDEWorkspace() {
       setWaitingNext(null);
 
       // Sync the explorer with what the agents actually wrote to disk.
-      if (event.thread_id) void refreshWorkspaceFiles(event.thread_id);
+      if (!replay && event.thread_id) void refreshWorkspaceFiles(event.thread_id);
     } else if (event.status === "waiting_for_review") {
       setWaitingNext(event.next || []);
     }
+  }
+
+  /** Replay server-side progress history into the panels (after a reload). */
+  function replayThread(state: OrchestrationState) {
+    const fresh = state.events.slice(replayedCountRef.current);
+    replayedCountRef.current = state.events.length;
+    for (const event of fresh) handleStreamEvent(event, true);
+    if (state.completed_agents.length > 0) setRestoredAgents(state.completed_agents);
+    if (state.next.length > 0) setWaitingNext(state.next);
+  }
+
+  function stopPolling() {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  }
+
+  /** Keep the restored view in sync while a run is still active elsewhere. */
+  function startPolling(taskId: string) {
+    stopPolling();
+    pollTimerRef.current = window.setInterval(async () => {
+      try {
+        const state = await getOrchestrationState(taskId);
+        replayThread(state);
+        if (!state.active) stopPolling();
+      } catch {
+        stopPolling();
+      }
+    }, 2500);
   }
 
   async function refreshWorkspaceFiles(taskId: string) {
     if (!taskId) return;
     setRefreshing(true);
     try {
-      const paths = await listWorkspaceFiles(taskId);
+      const paths = visibleWorkspacePaths(await listWorkspaceFiles(taskId));
       setFiles((prev) => {
         const next = { ...prev };
         for (const path of paths) if (!(path in next)) next[path] = "";
@@ -298,8 +369,48 @@ export default function IDEWorkspace() {
     }
   }
 
+  /** Open an existing project workspace from disk (dashboard → IDE). */
+  async function loadWorkspace(taskId: string) {
+    stopPolling();
+    replayedCountRef.current = 0;
+    setRefreshing(true);
+    setEvents([]);
+    setProgressLogs([]);
+    setTerminalLines([]);
+    setWaitingNext(null);
+    setBugReport(null);
+    setRestoredAgents([]);
+    try {
+      const [allPaths, state] = await Promise.all([
+        listWorkspaceFiles(taskId),
+        getOrchestrationState(taskId).catch(() => null),
+      ]);
+      const paths = visibleWorkspacePaths(allPaths);
+      setFiles(Object.fromEntries(paths.map((path) => [path, ""])));
+      setSelectedFile(null);
+      setEditedContent("");
+      setDirty(false);
+      pushTerminal("log", `Opened workspace ${taskId} (${paths.length} files from disk).`);
+      if (state) {
+        replayThread(state);
+        if (state.prompt) setPrompt(state.prompt);
+        if (state.next.length > 0) {
+          pushTerminal("log", `Paused for review before: ${state.next.join(", ")}`);
+        } else if (state.active) {
+          pushTerminal("log", "This run is still active on the server; progress keeps updating.");
+          startPolling(taskId);
+        }
+      }
+    } catch (err: any) {
+      pushTerminal("error", `Could not open workspace ${taskId}: ${err.message || err}`);
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
   async function submit() {
     if (!prompt.trim() || isStreaming) return;
+    stopPolling();
     setError(null);
     setEvents([]);
     setProgressLogs([]);
@@ -310,6 +421,8 @@ export default function IDEWorkspace() {
     setDirty(false);
     setWaitingNext(null);
     setBugReport(null);
+    setRestoredAgents([]);
+    replayedCountRef.current = 0;
     stageStartRef.current = performance.now();
     setLiveElapsed(0);
     setIsStreaming(true);
@@ -327,6 +440,7 @@ export default function IDEWorkspace() {
 
   async function handleReview(approved: boolean) {
     if (!threadId) return;
+    stopPolling();
     setError(null);
     stageStartRef.current = performance.now();
     setLiveElapsed(0);
@@ -378,9 +492,10 @@ export default function IDEWorkspace() {
     }
   }
 
-  const completedAgents = new Set(
-    events.map((e) => e.agent).filter((agent): agent is string => Boolean(agent))
-  );
+  const completedAgents = new Set([
+    ...restoredAgents,
+    ...events.map((e) => e.agent).filter((agent): agent is string => Boolean(agent)),
+  ]);
 
   return (
     <div className="h-full flex flex-col gap-2 min-h-0">

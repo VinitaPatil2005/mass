@@ -45,3 +45,46 @@ async def test_workspace_api_rejects_escape(client):
         "/api/workspace/t1/file", json={"path": "/etc/passwd", "content": "x"}
     )
     assert put.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_workspace_projects_listing(client):
+    await client.put("/api/workspace/proj-1/file", json={"path": "app/main.py", "content": "x"})
+    await client.put("/api/workspace/proj-2/file", json={"path": "src/App.tsx", "content": "y"})
+
+    listing = await client.get("/api/workspace/projects")
+    assert listing.status_code == 200
+    body = listing.json()
+    assert body["workspace_root"]
+    ids = {project["task_id"] for project in body["projects"]}
+    assert {"proj-1", "proj-2"} <= ids
+    proj = next(p for p in body["projects"] if p["task_id"] == "proj-1")
+    assert proj["file_count"] == 1
+    assert proj["active"] is False
+
+
+@pytest.mark.asyncio
+async def test_orchestration_state_returns_replayable_events(client):
+    from app.api import routes
+
+    routes._THREAD_EVENTS["thread-replay"] = [
+        {
+            "thread_id": "thread-replay",
+            "status": "progress",
+            "agent": "tester",
+            "step": "Running tests",
+        }
+    ]
+    routes._ACTIVE_THREADS["thread-replay"] = "waiting_for_review"
+    try:
+        state = await client.get("/api/orchestrate/state/thread-replay")
+        assert state.status_code == 200
+        body = state.json()
+        assert body["active"] is True
+        assert body["status"] == "waiting_for_review"
+        assert body["events"][0]["step"] == "Running tests"
+        assert body["exists"] is False
+        assert body["completed_agents"] == []
+    finally:
+        routes._THREAD_EVENTS.pop("thread-replay", None)
+        routes._ACTIVE_THREADS.pop("thread-replay", None)
